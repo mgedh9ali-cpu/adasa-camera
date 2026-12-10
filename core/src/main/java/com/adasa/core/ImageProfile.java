@@ -2,7 +2,7 @@ package com.adasa.core;
 
 /** Local, bounded color transforms. No synthesized details or external service. */
 public enum ImageProfile {
-    NONE("بدون فلتر"), NATURAL("طبيعي"), DETAIL("وضوح"), VIVID("ألوان حيوية"),
+    NONE("بدون فلتر"), NATURAL("طبيعي"), DETAIL("شحذ خفيف"), VIVID("ألوان حيوية"),
     WARM("دافئ"), COOL("بارد"), MONO("أبيض وأسود"), DOCUMENT("مستند");
     public final String label;
     ImageProfile(String label){this.label=label;}
@@ -40,7 +40,13 @@ public enum ImageProfile {
         matrix[18]=1;
         return matrix;
     }
-    public void apply(int[] pixels,int count){for(int i=0;i<count;i++)pixels[i]=transform(pixels[i]);}
+    public float[] previewMatrix(int strength){
+        float[] matrix=previewMatrix();float w=Math.max(0,Math.min(100,strength))/100f;
+        for(int i=0;i<matrix.length;i++)matrix[i]=matrix[i]*w+((i==0||i==6||i==12||i==18)?1-w:0);
+        return matrix;
+    }
+    public void apply(int[] pixels,int count){apply(pixels,count,100);}
+    public void apply(int[] pixels,int count,int strength){if(strength<=0)return;for(int i=0;i<count;i++)pixels[i]=strength>=100?transform(pixels[i]):PhotoPipeline.mix(pixels[i],transform(pixels[i]),strength);}
     static int clamp(int x){return Math.max(0,Math.min(255,x));}
     /** Mild 3-tap luminance sharpening; reject noisy low-contrast differences. */
     public static int detail(int left,int center,int right){

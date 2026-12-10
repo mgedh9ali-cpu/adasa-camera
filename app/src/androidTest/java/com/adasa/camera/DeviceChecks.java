@@ -15,7 +15,7 @@ public final class DeviceChecks extends Instrumentation {
         test.putString("id","AdasaDeviceChecks");test.putString("class",getClass().getName());test.putString("test","verifyPhotoStore");test.putInt("numtests",1);test.putInt("current",1);
         sendStatus(1,test);
         try{
-            verifyPhotoStore();report.putString("stream","\nPASS MediaStore publication, JPEG orientation and GPS removal\n");
+            verifyPhotoStore();report.putString("stream","\nPASS MediaStore publication, preserved original, JPEG orientation and GPS removal\n");
             sendStatus(0,test);finish(Activity.RESULT_OK,report);
         }catch(Throwable failure){
             String stack=android.util.Log.getStackTraceString(failure);report.putString("stream","\nFAIL "+stack);
@@ -23,7 +23,7 @@ public final class DeviceChecks extends Instrumentation {
         }
     }
     private void verifyPhotoStore() throws Exception{
-        Context c=getTargetContext();File sample=File.createTempFile("adasa-test-",".jpg",c.getCacheDir());Uri saved=null;
+        Context c=getTargetContext();File sample=File.createTempFile("adasa-test-",".jpg",c.getCacheDir());Uri saved=null,filteredOriginal=null,filteredImproved=null;
         try{
             Bitmap bitmap=Bitmap.createBitmap(64,48,Bitmap.Config.ARGB_8888);
             try{bitmap.eraseColor(Color.rgb(38,42,46));try(OutputStream out=new FileOutputStream(sample)){if(!bitmap.compress(Bitmap.CompressFormat.JPEG,95,out))throw new IOException("encode");}}
@@ -45,6 +45,15 @@ public final class DeviceChecks extends Instrumentation {
             try(android.database.Cursor row=c.getContentResolver().query(saved,new String[]{android.provider.MediaStore.Images.Media.IS_PENDING},null,null,null)){
                 if(row==null||!row.moveToFirst()||row.getInt(0)!=0)throw new AssertionError("photo not published");
             }
-        }finally{if(saved!=null)c.getContentResolver().delete(saved,null,null);sample.delete();}
+            // Even the legacy keepOriginal=false argument must not remove the camera original.
+            PhotoStore.Result filtered=PhotoStore.save(c,jpeg,null,false,com.adasa.core.ImageProfile.WARM,false,0,uri->{});
+            filteredOriginal=filtered.original();filteredImproved=filtered.improved();
+            if(filteredOriginal==null||filteredImproved==null||filteredOriginal.equals(filteredImproved))throw new AssertionError("separate filter original missing");
+            try(InputStream input=c.getContentResolver().openInputStream(filteredOriginal)){
+                if(input==null||input.read()<0)throw new AssertionError("original deleted");
+                try(InputStream edited=c.getContentResolver().openInputStream(filteredImproved)){if(edited==null)throw new AssertionError("filtered image missing");ExifInterface filteredExif=new ExifInterface(edited);if(filteredExif.getLatLong(new float[2]))throw new AssertionError("filtered GPS remains");}
+            }
+
+        }finally{if(saved!=null)c.getContentResolver().delete(saved,null,null);if(filteredOriginal!=null)c.getContentResolver().delete(filteredOriginal,null,null);if(filteredImproved!=null)c.getContentResolver().delete(filteredImproved,null,null);sample.delete();}
     }
 }

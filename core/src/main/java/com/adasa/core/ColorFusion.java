@@ -22,6 +22,21 @@ public final class ColorFusion {
         boolean accepted=mean<=12 && ((bx==0&&by==0)||best*100<=zero*90);
         return new Alignment(bx,by,mean,accepted);
     }
+    /** Reject whole 8x8 thumbnail patches with substantial local motion, in addition to the pixel gate. */
+    public static boolean[] motionMask(int[] a,int[] b,int w,int h,int dx,int dy){
+        if(w<=0||h<=0||a.length!=w*h||b.length!=w*h)throw new IllegalArgumentException("dimensions");
+        boolean[] accepted=new boolean[w*h];int patch=8;
+        for(int y=0;y<h;y+=patch)for(int x=0;x<w;x+=patch){
+            int endY=Math.min(h,y+patch),endX=Math.min(w,x+patch),count=0,bad=0;long error=0;
+            for(int j=y;j<endY;j++)for(int i=x;i<endX;i++){
+                int xx=i+dx,yy=j+dy;if(xx<0||xx>=w||yy<0||yy>=h)continue;
+                int diff=Math.abs(FastTone.luma(a[j*w+i])-FastTone.luma(b[yy*w+xx]));error+=diff;count++;if(diff>24)bad++;
+            }
+            boolean good=count>=(endX-x)*(endY-y)/2&&count>0&&error<=12L*count&&bad*5<=count;
+            if(good)for(int j=y;j<endY;j++)for(int i=x;i<endX;i++)accepted[j*w+i]=true;
+        }
+        return accepted;
+    }
     public static int mergePixel(int reference,int other){
         int r=(reference>>>16)&255,g=(reference>>>8)&255,b=reference&255;
         int rr=(other>>>16)&255,gg=(other>>>8)&255,bb=other&255;

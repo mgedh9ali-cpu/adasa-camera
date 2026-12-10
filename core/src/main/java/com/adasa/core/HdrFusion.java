@@ -3,6 +3,8 @@ package com.adasa.core;
 /** Exposure-bracket JPEG fusion. Approximate sRGB linearization; not RAW HDR or Ultra HDR. */
 public final class HdrFusion {
     private final int[] normalized=new int[256], rolled=new int[256];
+    private static final int[] LINEAR=new int[256], SRGB=new int[4097];
+    static{for(int i=0;i<256;i++)LINEAR[i]=(int)Math.round(4096*linear(i/255.0));for(int i=0;i<SRGB.length;i++)SRGB[i]=encode(i/4096.0);}
     public HdrFusion(double ratio){
         if(!Double.isFinite(ratio)||ratio<1.4||ratio>8)throw new IllegalArgumentException("exposure ratio");
         for(int i=0;i<256;i++){
@@ -29,5 +31,5 @@ public final class HdrFusion {
         int b=blend(base&255,rolled[shortFrame&255],weight);
         return (base&0xff000000)|(r<<16)|(g<<8)|b;
     }
-    private static int blend(int a,int b,int w){return (a*(256-w)+b*w+128)>>8;}
+    private static int blend(int a,int b,int w){return SRGB[(LINEAR[a]*(256-w)+LINEAR[b]*w+128)>>8];}
 }
