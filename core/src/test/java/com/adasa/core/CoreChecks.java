@@ -1,0 +1,61 @@
+package com.adasa.core;
+
+public final class CoreChecks {
+    private static int checks=0;
+    static void check(boolean pass,String name){if(!pass)throw new AssertionError(name);checks++;System.out.println("PASS "+name);}
+    public static void main(String[] args){
+        check(ToneEngine.improve(0xff000000,0.2)==0xff000000,"black preserved");
+        check(ToneEngine.improve(0xffffffff,0.2)==0xffffffff,"white preserved");
+        check(ToneEngine.improve(0xff404040,0.1)>0xff404040,"shadows brighten");
+        check(ToneEngine.strength(0.7,0)==0,"bright scene unchanged");
+        check(ToneEngine.strength(0.1,1)==0,"clipped scene strength limited");
+        check(ToneEngine.improve(0xff667788,Double.NaN)==0xff667788,"nonfinite fallback");
+        int w=12,h=12; float[] a=new float[w*h], b=new float[w*h];
+        for(int i=0;i<a.length;i++)a[i]=(i*37%97)/100f;
+        for(int y=0;y<h;y++)for(int x=1;x<w;x++)b[y*w+x]=a[y*w+x-1];
+        var shift=BurstFusion.align(a,b,w,h,2);
+        check(shift.x()==1 && shift.y()==0,"translation recovered");
+        var result=BurstFusion.merge(a,new float[][]{b},w,h,2,0.08f);
+        check(java.util.Arrays.equals(a,result),"aligned identical values preserved");
+        float[] altered=a.clone(); altered[60]=a[60]>0.5f?0:1;
+        result=BurstFusion.merge(a,new float[][]{altered},w,h,1,0.08f);
+        check(result[60]==a[60],"moving outlier rejected");
+        float[] b2=a.clone(); for(int i=0;i<b2.length;i++)b2[i]=Math.min(1,a[i]+0.02f);
+        result=BurstFusion.merge(a,new float[][]{b2},w,h,1,0.08f);
+        check(Math.abs(result[25]-(a[25]+b2[25])/2)<0.00001,"consistent pixels average");
+        try {BurstFusion.align(a,b,w,h,17);throw new AssertionError("invalid radius accepted");}catch(IllegalArgumentException expected){check(true,"limits enforced");}
+        check(!CaptureTiming.focusReady(true,false,200),"wait for AF");
+        check(CaptureTiming.focusReady(true,true,200),"AF lock advances capture");
+        check(CaptureTiming.focusReady(false,false,0),"fixed or unknown AF fallback");
+        check(CaptureTiming.focusReady(true,false,650),"AF timeout is bounded");
+        check(CaptureTiming.needsPrecapture(true,true,true),"flash still meters");
+        check(!CaptureTiming.needsPrecapture(false,true,true),"converged AE avoids delay");
+        check(CaptureTiming.needsPrecapture(false,true,false),"unconverged AE meters");
+        check(!CaptureTiming.exposureReady(true,false,false,200),"wait for precapture");
+        check(!CaptureTiming.exposureReady(true,true,true,300),"wait until precapture ends");
+        check(CaptureTiming.exposureReady(true,true,false,400),"precapture completed");
+        check(CaptureTiming.exposureReady(true,false,false,1250),"AE timeout is bounded");
+        check(CaptureTiming.METER_TIMEOUT_MS<CaptureTiming.SHOT_TIMEOUT_MS,"metering within shot deadline");
+        int[] hist=new int[256];hist[45]=1000;
+        FastTone tone=new FastTone(hist);
+        check(tone.active()&&tone.apply(0xff303030)>0xff303030,"fast LUT lifts shadows");
+        check(tone.apply(0xff000000)==0xff000000&&tone.apply(0xffffffff)==0xffffffff,"LUT endpoints");
+        check((tone.apply(0xffff3010)&0xff0000)==0xff0000,"LUT protects saturated channel");
+        int[] bright=new int[256];bright[200]=1000;
+        check(!new FastTone(bright).active(),"bright JPEG skipped");
+        int[] ra=new int[32*32],rb=new int[32*32];
+        for(int i=0;i<ra.length;i++){int v=(i*37%251);ra[i]=0xff000000|(v<<16)|(v<<8)|v;}
+        for(int y=0;y<32;y++)for(int x=1;x<32;x++)rb[y*32+x]=ra[y*32+x-1];
+        var alignment=ColorFusion.align(ra,rb,32,32,2);
+        check(alignment.accepted()&&alignment.dx()==1&&alignment.dy()==0,"RGB alignment");
+        java.util.Arrays.fill(rb,0xffffffff);
+        check(!ColorFusion.align(ra,rb,32,32,2).accepted(),"mismatched frame rejected");
+        check(ColorFusion.mergePixel(0xff404040,0xff464646)==0xff424242,"consistent frame fusion");
+        check(ColorFusion.mergePixel(0xff404040,0xffeeeeee)==0xff404040,"motion rejection");
+        check(CaptureTiming.fastPath(true,true,true,true),"fresh converged capture avoids redundant metering");
+        check(!CaptureTiming.fastPath(false,true,true,true),"stale meter triggers new measurement");
+        check(!CaptureTiming.fastPath(true,true,true,false),"flash preserves metering");
+        check(!CaptureTiming.fastPath(true,false,true,true),"unfocused scene preserves AF");
+        System.out.println("Passed "+checks+" checks");
+    }
+}

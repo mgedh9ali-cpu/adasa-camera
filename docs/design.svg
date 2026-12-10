@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="700" viewBox="0 0 820 700">
+<defs><linearGradient id="sky" x2="0" y2="1"><stop stop-color="#446a7a"/><stop offset="1" stop-color="#d6b38d"/></linearGradient><clipPath id="screen"><rect x="36" y="35" width="342" height="630" rx="26"/></clipPath></defs>
+<rect width="820" height="700" fill="#111719"/>
+<rect x="25" y="24" width="364" height="652" rx="34" fill="#0c1213" stroke="#324745" stroke-width="2"/>
+<g clip-path="url(#screen)">
+<rect x="36" y="35" width="342" height="630" fill="#111719"/>
+<rect x="36" y="35" width="342" height="494" fill="url(#sky)"/>
+<circle cx="266" cy="142" r="44" fill="#e2bb8d" opacity=".8"/>
+<path d="M36 335 128 157 204 281 263 215 378 341V529H36Z" fill="#526f70"/>
+<path d="M36 401 127 268 202 363 280 274 378 368V529H36Z" fill="#294a4d"/>
+<path d="M36 450Q165 381 378 461V529H36Z" fill="#1e383d"/>
+<g stroke="#fff" opacity=".28" stroke-width=".8"><path d="M150 35V529M264 35V529M36 199H378M36 364H378"/></g>
+<g font-family="sans-serif" font-size="12" fill="#f2f6f4">
+<text x="361" y="72" font-size="24" font-weight="bold" text-anchor="end">عدسة</text>
+<rect x="48" y="47" width="58" height="36" rx="11" fill="#111719" opacity=".8"/><text x="77" y="69" text-anchor="middle">ضبط</text>
+<rect x="114" y="47" width="104" height="36" rx="11" fill="#111719" opacity=".8"/><text x="166" y="69" text-anchor="middle">فلاش: إيقاف</text>
+<rect x="146" y="93" width="122" height="27" rx="13" fill="#111719" opacity=".8"/><text x="207" y="111" text-anchor="middle">جاهز للتصوير</text>
+<rect x="179" y="244" width="56" height="56" rx="9" stroke="#a4efcf" stroke-width="2" fill="none"/>
+<g fill="#111719" opacity=".8"><rect x="76" y="475" width="82" height="42" rx="13"/><rect x="166" y="475" width="82" height="42" rx="13"/><rect x="256" y="475" width="82" height="42" rx="13"/></g>
+<text x="117" y="500" text-anchor="middle">± EV</text><text x="207" y="500" fill="#a4efcf" text-anchor="middle">1×</text><text x="297" y="500" text-anchor="middle">شبكة</text>
+<rect x="49" y="537" width="101" height="40" rx="12" fill="#1d292b"/><rect x="157" y="537" width="101" height="40" rx="12" fill="#30483f"/><rect x="265" y="537" width="101" height="40" rx="12" fill="#1d292b"/>
+<text x="99" y="562" text-anchor="middle">ليل</text><text x="208" y="562" text-anchor="middle" fill="#a4efcf">ذكي</text><text x="315" y="562" text-anchor="middle">أصلي</text>
+<rect x="52" y="592" width="60" height="60" rx="14" fill="#263335"/><text x="82" y="625" text-anchor="middle">تبديل</text>
+<circle cx="207" cy="622" r="36" stroke="#a4efcf" stroke-width="2" fill="#111719"/><circle cx="207" cy="622" r="29" fill="#f2f6f4"/><circle cx="207" cy="622" r="4" fill="#a4efcf"/>
+<rect x="302" y="592" width="60" height="60" rx="14" fill="#526f70"/><path d="M302 640 325 610 345 635 362 620V652H302Z" fill="#294a4d"/>
+</g></g>
+<g font-family="sans-serif"><text x="432" y="85" fill="#a4efcf" font-size="14" letter-spacing="3">ADASA / 0.3</text>
+<text x="432" y="141" fill="#f2f6f4" font-size="34" font-weight="bold">Scene first.</text>
+<text x="432" y="178" fill="#a9bbb7" font-size="17">Fast capture · processing in background</text>
+<rect x="432" y="225" width="350" height="115" rx="18" fill="#1d292b"/><text x="455" y="261" fill="#a4efcf" font-size="16">SMART</text><text x="455" y="292" fill="#f2f6f4" font-size="19">Analyze before processing.</text><text x="455" y="317" fill="#a9bbb7" font-size="13">Preserve the original JPEG.</text>
+<rect x="432" y="355" width="350" height="115" rx="18" fill="#1d292b"/><text x="455" y="391" fill="#a4efcf" font-size="16">NIGHT (where supported)</text><text x="455" y="422" fill="#f2f6f4" font-size="19">Conservative two-frame fusion.</text><text x="455" y="447" fill="#a9bbb7" font-size="13">Motion and memory-aware fallback.</text>
+<text x="432" y="523" fill="#a9bbb7" font-size="14">DESIGN CONCEPT — NOT A PHONE SCREENSHOT</text>
+<rect x="432" y="550" width="70" height="54" rx="10" fill="#111719" stroke="#324745"/><rect x="522" y="550" width="70" height="54" rx="10" fill="#1d292b"/><rect x="612" y="550" width="70" height="54" rx="10" fill="#a4efcf"/><rect x="702" y="550" width="70" height="54" rx="10" fill="#f2f6f4"/>
+</g></svg>
