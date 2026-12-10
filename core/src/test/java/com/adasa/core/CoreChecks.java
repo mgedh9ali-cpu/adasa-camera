@@ -3,7 +3,7 @@ package com.adasa.core;
 public final class CoreChecks {
     private static int checks=0;
     static void check(boolean pass,String name){if(!pass)throw new AssertionError(name);checks++;System.out.println("PASS "+name);}
-    public static void main(String[] args){
+    public static void main(String[] args) throws Exception {
         check(ToneEngine.improve(0xff000000,0.2)==0xff000000,"black preserved");
         check(ToneEngine.improve(0xffffffff,0.2)==0xffffffff,"white preserved");
         check(ToneEngine.improve(0xff404040,0.1)>0xff404040,"shadows brighten");
@@ -93,6 +93,53 @@ public final class CoreChecks {
         for(int i=0;i<64;i++){int v=(i%8<4)?65:191;sharp[i]=0xff000000|(v<<16)|(v<<8)|v;}
         check(SceneAnalysis.preferSecond(soft,sharp,8,8),"clearer comparable second frame");
         check(!SceneAnalysis.preferSecond(sharp,soft,8,8),"blurred second frame rejected");
+        for(int sensor:new int[]{0,90,180,270})for(int display:new int[]{0,90,180,270}){
+            int vw=display%180==0?360:800,vh=display%180==0?800:360;
+            float[] scale=PreviewGeometry.scale(sensor,display,960,720,vw,vh);
+            float nw=vw*scale[0],nh=vh*scale[1],ratio=sensor%180==0?960f/720:720f/960;
+            float visibleW=display%180==0?nw:nh,visibleH=display%180==0?nh:nw;
+            check(Math.abs(nw/nh-ratio)<.0001&&visibleW>=vw-.01&&visibleH>=vh-.01,"preview "+sensor+"/"+display);
+        }
+        check(java.util.Arrays.equals(PreviewGeometry.sensorPoint(90,false,0,0),new float[]{0,1}),"rear tap geometry");
+        check(java.util.Arrays.equals(PreviewGeometry.sensorPoint(90,true,0,0),new float[]{0,0}),"front tap mirror");
+        float[] center=PreviewGeometry.cropPoint(.5f,.5f,4000,3000,1920,1080);
+        check(center[0]==.5f&&center[1]==.5f,"crop preserves center");
+        check(PreviewGeometry.cropPoint(0,0,4000,3000,1920,1080)[1]>.1f,"wide stream maps inside sensor crop");
+        long mib=1024L*1024;
+        check(!ProcessingBudget.allows(13_000_000,80*mib,128*mib,1),"low heap skips full decode");
+        check(ProcessingBudget.allows(8_000_000,128*mib,256*mib,1),"moderate heap allows single frame");
+        check(!ProcessingBudget.allows(8_000_000,128*mib,256*mib,2),"moderate heap skips fusion");
+        check(ProcessingBudget.allows(13_000_000,300*mib,512*mib,2),"large heap allows fusion");
+        check(!ProcessingBudget.allows(16_000_000,400*mib,512*mib,1),"resolution cap enforced");
+        check(!ProcessingBudget.allows(0,400*mib,512*mib,1),"invalid dimensions rejected");
+        LatencyStats profileTimings=new LatencyStats(100);
+        check(profileTimings.summary().count()==0,"empty performance samples");
+        for(int i=1;i<=110;i++)profileTimings.add(i);
+        check(profileTimings.summary().count()==100&&profileTimings.summary().p50()==60&&profileTimings.summary().p95()==105&&profileTimings.summary().max()==110,"bounded p50/p95 performance samples");
+        jpegPrivacyChecks();
         System.out.println("Passed "+checks+" checks");
+    }
+    private static void jpegPrivacyChecks() throws Exception {
+        var image=new java.awt.image.BufferedImage(16,12,java.awt.image.BufferedImage.TYPE_INT_RGB);
+        for(int y=0;y<12;y++)for(int x=0;x<16;x++)image.setRGB(x,y,0xff000000|x*15<<16|y*20<<8|100);
+        var original=new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(image,"jpeg",original);
+        byte[] raw=original.toByteArray();
+        var tagged=new java.io.ByteArrayOutputStream();tagged.write(raw,0,2);
+        byte[] secret="GPS-SECRET".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        for(int marker:new int[]{225,237,254}){
+            tagged.write(new byte[]{(byte)255,(byte)marker,0,(byte)(secret.length+2)});tagged.write(secret);
+        }
+        tagged.write(raw,2,raw.length-2);tagged.write(secret);
+        var sanitized=new java.io.ByteArrayOutputStream();
+        JpegPrivacy.write(tagged.toByteArray(),sanitized,6);
+        byte[] result=sanitized.toByteArray();
+        check(!new String(result,java.nio.charset.StandardCharsets.ISO_8859_1).contains("GPS-SECRET"),"private metadata and trailing bytes removed");
+        check((result[4]&255)==0&&(result[5]&255)==34&&(result[31]&255)==6,"orientation retained in new EXIF");
+        var before=javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(raw));
+        var after=javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(result));
+        check(java.util.Arrays.equals(before.getRGB(0,0,16,12,null,0,16),after.getRGB(0,0,16,12,null,0,16)),"JPEG pixels unchanged without recompress");
+        try{JpegPrivacy.write(java.util.Arrays.copyOf(raw,raw.length-1),new java.io.ByteArrayOutputStream(),1);throw new AssertionError("truncation accepted");}
+        catch(java.io.IOException expected){check(true,"truncated JPEG rejected");}
     }
 }

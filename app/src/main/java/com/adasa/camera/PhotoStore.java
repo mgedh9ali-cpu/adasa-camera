@@ -11,6 +11,8 @@ import com.adasa.core.ImageProfile;
 import com.adasa.core.HdrFusion;
 import com.adasa.core.SceneAnalysis;
 import com.adasa.core.ColorFusion;
+import com.adasa.core.JpegPrivacy;
+import com.adasa.core.ProcessingBudget;
 import java.util.function.Consumer;
 import java.io.*;
 import java.util.UUID;
@@ -25,14 +27,16 @@ final class PhotoStore {
     }
     static Result save(Context c,byte[] jpeg,byte[] second,boolean enhance,ImageProfile profile,boolean keepOriginal,double hdrRatio,Consumer<Uri> originalReady) throws IOException {
         String name="ADASA_"+System.currentTimeMillis()+"_"+UUID.randomUUID().toString().substring(0,6);
-        Uri original=write(c,name+"_original.jpg",out->out.write(jpeg));
+        int orientation=new ExifInterface(new ByteArrayInputStream(jpeg)).getAttributeInt(ExifInterface.TAG_ORIENTATION,ExifInterface.ORIENTATION_NORMAL);
+        Uri original=write(c,name+"_original.jpg",out->JpegPrivacy.write(jpeg,out,orientation));
         originalReady.accept(original);
         if(!enhance&&profile==ImageProfile.NONE)return new Result(original,null,"تم حفظ الصورة");
         Bitmap bitmap=null,extra=null;
         try{
             BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;BitmapFactory.decodeByteArray(jpeg,0,jpeg.length,bounds);
             long pixelCount=(long)bounds.outWidth*bounds.outHeight;
-            if(bounds.outWidth<=0||bounds.outHeight<=0||pixelCount>15_000_000L)return new Result(original,null,"حُفظ الأصل؛ الدقة تتجاوز حد المعالجة");
+            if(bounds.outWidth<=0||bounds.outHeight<=0||pixelCount>ProcessingBudget.MAX_PIXELS)return new Result(original,null,"حُفظ الأصل؛ الدقة تتجاوز حد المعالجة");
+            if(!hasBudget(c,pixelCount/64+1,1))return new Result(original,null,"حُفظ الأصل؛ ذاكرة التحليل محدودة");
             // Analyze a small decode first; normal well-exposed images never need a full decode.
             BitmapFactory.Options sample=new BitmapFactory.Options();sample.inSampleSize=8;
             Bitmap small=BitmapFactory.decodeByteArray(jpeg,0,jpeg.length,sample);
@@ -45,15 +49,20 @@ final class PhotoStore {
                 }
             }finally{small.recycle();}
             FastTone tone=new FastTone(hist);
-            Runtime rt=Runtime.getRuntime();long headroom=rt.maxMemory()-(rt.totalMemory()-rt.freeMemory());
-            boolean canFuse=second!=null&&headroom>pixelCount*8+32_000_000L&&c.getSystemService(android.os.PowerManager.class).getCurrentThermalStatus()<android.os.PowerManager.THERMAL_STATUS_SEVERE;
-            if((!enhance||!tone.active())&&!canFuse&&profile==ImageProfile.NONE)return new Result(original,null,"حُفظت الصورة؛ الإضاءة متوازنة");
-            if(headroom<pixelCount*4+16_000_000L)return new Result(original,null,"حُفظ الأصل؛ ذاكرة المعالجة محدودة");
+            boolean wantsFusion=second!=null;
+            boolean canFuse=wantsFusion&&hasBudget(c,pixelCount,2)&&thermalAllows(c);
+            if((!enhance||!tone.active())&&!canFuse&&profile==ImageProfile.NONE)return new Result(original,null,wantsFusion?"حُفظ الأصل؛ تخطي الدمج بسبب الذاكرة أو الحرارة":"حُفظت الصورة؛ الإضاءة متوازنة");
+            if(!hasBudget(c,pixelCount,1))return new Result(original,null,"حُفظ الأصل؛ ذاكرة المعالجة محدودة");
             BitmapFactory.Options opts=new BitmapFactory.Options();opts.inMutable=true;opts.inPreferredConfig=Bitmap.Config.ARGB_8888;
             bitmap=BitmapFactory.decodeByteArray(jpeg,0,jpeg.length,opts);
             if(bitmap==null)return new Result(original,null,"حُفظ الأصل؛ تعذر التحسين");
             int w=bitmap.getWidth(),h=bitmap.getHeight();
             int dx=0,dy=0;boolean fused=false,selectedSecond=false;byte[] metadataSource=jpeg;HdrFusion hdr=hdrRatio>=1.4&&hdrRatio<=8?new HdrFusion(hdrRatio):null;
+            if(canFuse&&hasBudget(c,pixelCount,1)&&thermalAllows(c)){
+                BitmapFactory.Options extraBounds=new BitmapFactory.Options();extraBounds.inJustDecodeBounds=true;
+                BitmapFactory.decodeByteArray(second,0,second.length,extraBounds);
+                if(extraBounds.outWidth!=w||extraBounds.outHeight!=h)canFuse=false;
+            }else canFuse=false;
             if(canFuse){
                 try{
                     extra=BitmapFactory.decodeByteArray(second,0,second.length,opts);
@@ -83,7 +92,7 @@ final class PhotoStore {
                 }catch(Exception|OutOfMemoryError ignored){fused=false;}
                 if(!fused&&extra!=null){extra.recycle();extra=null;}
             }
-            if((!enhance||!tone.active())&&!fused&&!selectedSecond&&profile==ImageProfile.NONE)return new Result(original,null,"حُفظ الأصل؛ لم يتطابق الإطار الإضافي");
+            if((!enhance||!tone.active())&&!fused&&!selectedSecond&&profile==ImageProfile.NONE)return new Result(original,null,canFuse?"حُفظ الأصل؛ لم يتطابق الإطار الإضافي":"حُفظ الأصل؛ تخطي الدمج بسبب الذاكرة أو الحرارة أو اختلاف الدقة");
             // Bulk strip IO and integer LUT replace per-pixel Bitmap.getPixel/double operations.
             long changedFusion=0;
             final int strip=24;int[] pixels=new int[w*strip],other=fused?new int[w*strip]:null;
@@ -117,9 +126,18 @@ final class PhotoStore {
             if(!keepOriginal){
                 try{if(c.getContentResolver().delete(original,null,null)==1)return new Result(improved,null,"حُفظت الصورة النهائية");}catch(Exception ignored){}
             }
-            return new Result(original,improved,fused?(hdr!=null?"حُفظت نتيجة HDR التجريبية والأصل":"حُفظت نتيجة الدمج والأصل"):(selectedSecond?"حُفظ الأصل واللقطة الأوضح":"حُفظ الأصل والنسخة المحسّنة"));
+            return new Result(original,improved,fused?(hdr!=null?"حُفظت نتيجة HDR التجريبية والأصل":"حُفظت نتيجة الدمج والأصل"):selectedSecond?"حُفظ الأصل واللقطة الأوضح":wantsFusion?"حُفظ الأصل والتحسين الفردي دون دمج":"حُفظ الأصل والنسخة المحسّنة");
         }catch(Exception|OutOfMemoryError e){return new Result(original,null,"حُفظ الأصل؛ تعذر التحسين");}
         finally{if(bitmap!=null)bitmap.recycle();if(extra!=null)extra.recycle();}
+    }
+    private static boolean hasBudget(Context c,long pixels,int bitmaps){
+        android.app.ActivityManager am=c.getSystemService(android.app.ActivityManager.class);
+        if(am!=null){android.app.ActivityManager.MemoryInfo info=new android.app.ActivityManager.MemoryInfo();am.getMemoryInfo(info);if(info.lowMemory)return false;}
+        Runtime rt=Runtime.getRuntime();return ProcessingBudget.allows(pixels,rt.maxMemory()-(rt.totalMemory()-rt.freeMemory()),rt.maxMemory(),bitmaps);
+    }
+    private static boolean thermalAllows(Context c){
+        android.os.PowerManager pm=c.getSystemService(android.os.PowerManager.class);
+        return pm!=null&&pm.getCurrentThermalStatus()<android.os.PowerManager.THERMAL_STATUS_SEVERE;
     }
     private static int[] samplePixels(Bitmap image,int w,int h){
         Bitmap small=Bitmap.createScaledBitmap(image,w,h,true);
@@ -144,7 +162,7 @@ final class PhotoStore {
             try(android.os.ParcelFileDescriptor fd=r.openFileDescriptor(uri,"rw")){
                 if(fd==null)throw new IOException("metadata");
                 ExifInterface src=new ExifInterface(new ByteArrayInputStream(source)),dst=new ExifInterface(fd.getFileDescriptor());
-                for(String tag:new String[]{ExifInterface.TAG_ORIENTATION,ExifInterface.TAG_DATETIME_ORIGINAL,ExifInterface.TAG_EXPOSURE_TIME,ExifInterface.TAG_ISO_SPEED_RATINGS,ExifInterface.TAG_F_NUMBER,ExifInterface.TAG_FOCAL_LENGTH}){
+                for(String tag:new String[]{ExifInterface.TAG_ORIENTATION,ExifInterface.TAG_EXPOSURE_TIME,ExifInterface.TAG_ISO_SPEED_RATINGS,ExifInterface.TAG_F_NUMBER,ExifInterface.TAG_FOCAL_LENGTH}){
                     String value=src.getAttribute(tag);if(value!=null)dst.setAttribute(tag,value);
                 }
                 dst.saveAttributes();
@@ -155,14 +173,6 @@ final class PhotoStore {
         catch(OutOfMemoryError e){try{r.delete(uri,null,null);}catch(Exception ignored){}throw e;}
     }
     interface Writer{void write(OutputStream stream)throws IOException;}
-    private static boolean removeGpsIfPresent(ContentResolver resolver,Uri uri){
-        String[] tags={"GPSVersionID","GPSLatitudeRef","GPSLatitude","GPSLongitudeRef","GPSLongitude","GPSAltitudeRef","GPSAltitude","GPSTimeStamp","GPSSatellites","GPSStatus","GPSMeasureMode","GPSDOP","GPSSpeedRef","GPSSpeed","GPSTrackRef","GPSTrack","GPSImgDirectionRef","GPSImgDirection","GPSMapDatum","GPSDestLatitudeRef","GPSDestLatitude","GPSDestLongitudeRef","GPSDestLongitude","GPSDestBearingRef","GPSDestBearing","GPSDestDistanceRef","GPSDestDistance","GPSProcessingMethod","GPSAreaInformation","GPSDateStamp","GPSDifferential","GPSHPositioningError"};
-        try(android.os.ParcelFileDescriptor fd=resolver.openFileDescriptor(uri,"rw")){
-            if(fd==null)return false;ExifInterface exif=new ExifInterface(fd.getFileDescriptor());boolean changed=false;
-            for(String tag:tags)if(exif.getAttribute(tag)!=null){exif.setAttribute(tag,null);changed=true;}
-            if(changed)exif.saveAttributes();return true;
-        }catch(Exception|OutOfMemoryError e){android.util.Log.w("Adasa","Original image retained; location metadata could not be verified");return false;}
-    }
     private static Uri write(Context c,String name,Writer action)throws IOException{return writeMedia(c,name,"image/jpeg",action);}
     static Uri writeMedia(Context c,String name,String mime,Writer action)throws IOException{
         ContentResolver r=c.getContentResolver();ContentValues v=new ContentValues();
@@ -173,10 +183,6 @@ final class PhotoStore {
         if(uri==null)throw new IOException("insert");
         try{
             try(OutputStream out=r.openOutputStream(uri)){if(out==null)throw new IOException("stream");action.write(out);}
-            if("image/jpeg".equals(mime)&&!removeGpsIfPresent(r,uri)){
-                // Restore original encoded bytes if EXIF transformation failed; never publish partial metadata edits.
-                try(OutputStream out=r.openOutputStream(uri,"wt")){if(out==null)throw new IOException("restore original");action.write(out);}
-            }
             ContentValues done=new ContentValues();done.put(MediaStore.Images.Media.IS_PENDING,0);
             if(r.update(uri,done,null,null)!=1)throw new IOException("publish");
             return uri;

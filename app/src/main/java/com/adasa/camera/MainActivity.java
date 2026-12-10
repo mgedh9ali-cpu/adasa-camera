@@ -2,6 +2,8 @@ package com.adasa.camera;
 
 import android.Manifest;
 import com.adasa.core.CaptureTiming;
+import com.adasa.core.PreviewGeometry;
+import android.hardware.display.DisplayManager;
 import com.adasa.core.ImageProfile;
 import com.adasa.core.SceneAnalysis;
 import com.adasa.core.LatencyStats;
@@ -29,6 +31,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class MainActivity extends Activity {
     private static final int BG=0xff101416, GOLD=0xffa4efcf, FG=0xfff3f5f4;
     private TextureView preview;
+    private LinearLayout root, bottomPanel;
+    private FrameLayout stage;
     private TextView status, shutter, smart, flip, zoom, library, flash, exposureLabel, night, meter, gridButton;
     private LinearLayout light;
     private TextView filterButton, zoomMinus, zoomPlus, timerButton, proButton;
@@ -99,6 +103,19 @@ public final class MainActivity extends Activity {
     private volatile long openStart;
     private volatile long openMs=0,lastCaptureMs=0,lastSaveMs=0;
     private boolean firstPreview=false;
+    private final Map<String,LatencyStats> latency=new ConcurrentHashMap<>();
+    private String shotMetricProfile;
+    private String metricProfile(){return (front?"أمامية":"خلفية")+"/"+(fastResolution?"دقة سريعة":"دقة جودة")+"/"+(captureSpeed?"التقاط سريع":"التقاط جودة");}
+    private String metricMode(){return metricProfile()+"/"+(rawMode?"RAW":hdrMode?"HDR":nightEnabled?"ليل":enhance?"ذكي":"أصلي")+"/"+profile.name();}
+    private void measure(String key,long ms){latency.computeIfAbsent(key,k->new LatencyStats(100)).add(ms);}
+    private String summary(String key){LatencyStats stats=latency.get(key);return stats==null?"—":stats.summary().toString();}
+    private String latencyReport(){
+        String p=metricProfile(),m=metricMode();
+        return "\nإحصاءات آخر 100 نتيجة ناجحة في الجلسة ("+m+")"+
+                "\nفتح المعاينة: "+summary(p+"/open")+
+                "\nالضغط إلى JPEG: "+summary(m+"/capture")+
+                "\nالحفظ والمعالجة: "+summary(m+"/save")+"\n";
+    }
     private final Map<Boolean,String> cameraIds=new HashMap<>();
     private final Map<String,CameraCharacteristics> cameraInfo=new HashMap<>();
     private CameraDevice device;
@@ -106,10 +123,19 @@ public final class MainActivity extends Activity {
     private ImageReader reader;
     private Surface surface;
     private CaptureRequest.Builder request;
-    private CameraCharacteristics characteristics;
-    private Size previewSize;
+    private volatile CameraCharacteristics characteristics;
+    private volatile Size previewSize;
     private volatile boolean active=false, ready=false, enhance=true, front=false;
     private boolean openingRequested=false;
+    private volatile int cameraAttempt=0;
+    private SurfaceTexture currentTexture;
+    private final ArrayDeque<String> candidates=new ArrayDeque<>();
+    private String currentCameraId;
+    private final DisplayManager.DisplayListener displayListener=new DisplayManager.DisplayListener(){
+        public void onDisplayAdded(int id){}
+        public void onDisplayRemoved(int id){}
+        public void onDisplayChanged(int id){if(preview!=null)applyTransform();}
+    };
     private volatile int generation=0;
     private volatile float zoomRatio=1;
     private volatile Uri lastPhoto, lastOriginal;
@@ -151,12 +177,18 @@ public final class MainActivity extends Activity {
         timerSeconds=settings.getInt("timerSeconds",0);
         try{profile=ImageProfile.valueOf(settings.getString("profile","NONE"));}catch(IllegalArgumentException ignored){}
         getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);
-        LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setBackgroundColor(BG);
+        root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setBackgroundColor(BG);
         root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        boolean wide=getResources().getConfiguration().orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+        if(wide)root.setOrientation(LinearLayout.HORIZONTAL);
+        bottomPanel=new LinearLayout(this);bottomPanel.setOrientation(LinearLayout.VERTICAL);bottomPanel.setGravity(Gravity.CENTER);
         if(Build.VERSION.SDK_INT>=30) root.setOnApplyWindowInsetsListener((v,insets)->{
             android.graphics.Insets a=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());v.setPadding(a.left,a.top,a.right,a.bottom);return insets;});
-        FrameLayout stage=new FrameLayout(this);stage.setBackgroundColor(0xff20282b);
-        preview=new TextureView(this);stage.addView(preview,new FrameLayout.LayoutParams(-1,-1));
+        stage=new FrameLayout(this);stage.setBackgroundColor(0xff20282b);
+        stage.setMinimumHeight(dp(260));
+        preview=new TextureView(this);preview.setContentDescription("معاينة الكاميرا، اضغط للتركيز في المنتصف");
+        preview.setOnClickListener(v->tapFocus(preview.getWidth()/2f,preview.getHeight()/2f));preview.setFocusable(true);
+        stage.addView(preview,new FrameLayout.LayoutParams(-1,-1));
         grid=new GridOverlay();stage.addView(grid,new FrameLayout.LayoutParams(-1,-1));grid.setVisibility(settings.getBoolean("grid",false)?View.VISIBLE:View.GONE);
         analysisOverlay=new AnalysisOverlay();stage.addView(analysisOverlay,new FrameLayout.LayoutParams(-1,-1));
         focusOverlay=new FocusOverlay();stage.addView(focusOverlay,new FrameLayout.LayoutParams(-1,-1));
@@ -174,6 +206,8 @@ public final class MainActivity extends Activity {
             public boolean onTouch(View v,android.view.MotionEvent e){
                 pinch.onTouchEvent(e);
                 if(e.getActionMasked()==MotionEvent.ACTION_DOWN){multi=false;x=e.getX();y=e.getY();}
+                if(e.getPointerCount()>1)v.getParent().requestDisallowInterceptTouchEvent(true);
+                if(e.getActionMasked()==MotionEvent.ACTION_UP||e.getActionMasked()==MotionEvent.ACTION_CANCEL)v.getParent().requestDisallowInterceptTouchEvent(false);
                 if(e.getPointerCount()>1)multi=true;
                 if(e.getActionMasked()==MotionEvent.ACTION_UP&&!multi&&Math.abs(e.getX()-x)<dp(15)&&Math.abs(e.getY()-y)<dp(15))tapFocus(e.getX(),e.getY());
                 return true;
@@ -181,12 +215,12 @@ public final class MainActivity extends Activity {
         });
         LinearLayout top=row();top.setPadding(dp(10),dp(6),dp(10),dp(4));
         TextView title=label("عدسة",20,FG);title.setTypeface(null,1);title.setShadowLayer(dp(3),0,1,0xff000000);top.addView(title,new LinearLayout.LayoutParams(0,dp(45),1));
-        flash=button("فلاش: إيقاف",()->changeFlash());top.addView(flash,new LinearLayout.LayoutParams(dp(91),dp(48)));
+        flash=button("فلاش: إيقاف",()->changeFlash());top.addView(flash,new LinearLayout.LayoutParams(dp(91),-2));
         TextView options=button("⚙",()->showOptions());LinearLayout.LayoutParams optionsP=new LinearLayout.LayoutParams(dp(48),dp(48));optionsP.setMarginStart(dp(8));top.addView(options,optionsP);
         options.setContentDescription("الإعدادات");stage.addView(top,new FrameLayout.LayoutParams(-1,-2,Gravity.TOP));
         status=label("جارٍ تهيئة الكاميرا",12,FG);status.setBackground(pill(0xb5101719,16,0));status.setGravity(Gravity.CENTER);status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         status.setOnClickListener(v->retryCamera());
-        FrameLayout.LayoutParams sp=new FrameLayout.LayoutParams(-2,dp(30),Gravity.TOP|Gravity.CENTER_HORIZONTAL);sp.topMargin=dp(58);status.setPadding(dp(12),0,dp(12),0);stage.addView(status,sp);
+        FrameLayout.LayoutParams sp=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.CENTER_HORIZONTAL);sp.topMargin=dp(58);status.setPadding(dp(12),dp(8),dp(12),dp(8));stage.addView(status,sp);
         LinearLayout overlay=new LinearLayout(this);overlay.setOrientation(LinearLayout.VERTICAL);overlay.setPadding(dp(12),dp(4),dp(12),dp(12));
         overlay.setGravity(Gravity.CENTER);
         light=row();light.setPadding(dp(12),0,dp(12),0);light.setBackground(pill(0xbf101619,18,0));
@@ -208,17 +242,18 @@ public final class MainActivity extends Activity {
         zoom=button("1×",()->setZoom(1));zoom.setTextColor(GOLD);zoom.setContentDescription("إعادة التقريب إلى واحد");
         zoomPlus=button("+",()->setZoom(zoomRatio*1.3f));zoomPlus.setContentDescription("تقريب");
         meter=button("± EV",()->light.setVisibility(light.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE));
-        gridButton=button("شبكة",()->{boolean show=grid.getVisibility()!=View.VISIBLE;grid.setVisibility(show?View.VISIBLE:View.GONE);gridButton.setTextColor(show?GOLD:FG);getSharedPreferences("camera",MODE_PRIVATE).edit().putBoolean("grid",show).apply();});
-        for(TextView v:new TextView[]{zoomMinus,zoom,zoomPlus,meter,gridButton}){LinearLayout.LayoutParams q=new LinearLayout.LayoutParams(0,dp(48),1);q.setMargins(dp(2),dp(4),dp(2),0);quick.addView(v,q);}
+        gridButton=button("شبكة",()->{boolean show=grid.getVisibility()!=View.VISIBLE;grid.setVisibility(show?View.VISIBLE:View.GONE);gridButton.setTextColor(show?GOLD:FG);gridButton.setSelected(show);gridButton.setText(show?"شبكة ✓":"شبكة");getSharedPreferences("camera",MODE_PRIVATE).edit().putBoolean("grid",show).apply();});
+        gridButton.setSelected(grid.getVisibility()==View.VISIBLE);gridButton.setText(grid.isSelected()?"شبكة ✓":"شبكة");gridButton.setTextColor(grid.isSelected()?GOLD:FG);
+        for(TextView v:new TextView[]{zoomMinus,zoom,zoomPlus,meter,gridButton}){LinearLayout.LayoutParams q=new LinearLayout.LayoutParams(0,-2,1);q.setMargins(dp(2),dp(4),dp(2),0);quick.addView(v,q);}
         LinearLayout tools=row();
         filterButton=button("فلتر · "+profile.label,()->showFilters());
         timerButton=button(timerSeconds==0?"مؤقت":timerSeconds+" ث",()->showTimer());
         proButton=button("احترافي",()->showPro());
-        for(TextView v:new TextView[]{filterButton,timerButton,proButton}){LinearLayout.LayoutParams q=new LinearLayout.LayoutParams(0,dp(48),1);q.setMargins(dp(2),dp(4),dp(2),0);tools.addView(v,q);}
-        overlay.addView(tools);
-        overlay.addView(quick);stage.addView(overlay,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
-        root.addView(stage,new LinearLayout.LayoutParams(-1,0,1));
-        LinearLayout modes=row();modes.setPadding(dp(16),dp(8),dp(16),dp(4));
+        for(TextView v:new TextView[]{filterButton,timerButton,proButton}){LinearLayout.LayoutParams q=new LinearLayout.LayoutParams(0,-2,1);q.setMargins(dp(2),dp(4),dp(2),0);tools.addView(v,q);}
+        overlay.addView(tools,new LinearLayout.LayoutParams(-1,-2));
+        overlay.addView(quick,new LinearLayout.LayoutParams(-1,-2));stage.addView(overlay,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
+        root.addView(stage,wide?new LinearLayout.LayoutParams(0,-1,1):new LinearLayout.LayoutParams(-1,0,1));
+        LinearLayout modes=row();modes.setPadding(dp(6),dp(8),dp(6),dp(4));
         smart=button("ذكي",()->{selectPhotoMode(true,false);});
         night=button("ليل",()->{if(burstSupported)selectPhotoMode(true,true);});
         TextView normal=button("أصلي",()->{selectPhotoMode(false,false);});
@@ -226,9 +261,9 @@ public final class MainActivity extends Activity {
         rawButton=button("RAW",()->{if(!ready||busy.get())return;rawMode=!rawMode;videoMode=false;hdrMode=false;nightEnabled=false;updateModes();restart();});
         videoButton=button("فيديو",()->{if(!ready||busy.get())return;boolean restartNeeded=rawMode;videoMode=!videoMode;rawMode=false;hdrMode=false;nightEnabled=false;manual=false;flashMode=CaptureRequest.CONTROL_AE_MODE_ON;updateModes();updateFlashLabel();if(restartNeeded)restart();else if(cam!=null)cam.post(refreshTask);});
         hdrButton=button("HDR",()->{if(!ready||busy.get())return;boolean restartNeeded=rawMode;hdrMode=!hdrMode;rawMode=false;videoMode=false;manual=false;nightEnabled=false;enhance=true;flashMode=CaptureRequest.CONTROL_AE_MODE_ON;updateModes();updateFlashLabel();if(restartNeeded)restart();else if(cam!=null)cam.post(refreshTask);});
-        for(TextView v:new TextView[]{normal,smart,night,hdrButton,rawButton,videoButton}){LinearLayout.LayoutParams q=new LinearLayout.LayoutParams(0,dp(48),1);q.setMargins(dp(2),0,dp(3),0);modes.addView(v,q);}
-        root.addView(modes);
-        LinearLayout controls=row();controls.setGravity(Gravity.CENTER);controls.setPadding(dp(22),dp(4),dp(22),dp(8));
+        for(TextView v:new TextView[]{normal,smart,night,hdrButton,rawButton,videoButton}){LinearLayout.LayoutParams q=new LinearLayout.LayoutParams(dp(60),-2);q.setMargins(dp(2),0,dp(3),0);modes.addView(v,q);}
+        HorizontalScrollView modeScroll=new HorizontalScrollView(this);modeScroll.setFillViewport(true);modeScroll.addView(modes,new FrameLayout.LayoutParams(-2,-2));bottomPanel.addView(modeScroll,new LinearLayout.LayoutParams(-1,-2));
+        LinearLayout controls=row();controls.setGravity(Gravity.CENTER);controls.setPadding(dp(8),dp(4),dp(8),dp(8));
         flip=button("↻",()->{if(!busy.get()){front=!front;manual=false;rawMode=false;hdrMode=false;zoomRatio=1;exposureIndex=0;nightEnabled=false;flashMode=CaptureRequest.CONTROL_AE_MODE_ON;zoom.setText("1×");restart();}});
         FrameLayout gallery=new FrameLayout(this);gallery.setBackground(pill(0xff263335,14,0));gallery.setContentDescription("آخر صورة");
         thumbnail=new ImageView(this);thumbnail.setScaleType(ImageView.ScaleType.CENTER_CROP);thumbnail.setClipToOutline(true);thumbnail.setBackground(pill(0xff263335,14,0));gallery.addView(thumbnail,new FrameLayout.LayoutParams(-1,-1));
@@ -239,9 +274,10 @@ public final class MainActivity extends Activity {
         shutter=new ShutterView();shutter.setContentDescription("التقاط صورة");shutter.setOnClickListener(v->triggerPhoto());
         controls.addView(shutter,new LinearLayout.LayoutParams(dp(shutterDp),dp(shutterDp)));
         Space space2=new Space(this);controls.addView(space2,new LinearLayout.LayoutParams(0,1,1));
-        flip.setContentDescription("تبديل الكاميرا");flip.setTextSize(25);controls.addView(flip,new LinearLayout.LayoutParams(dp(52),dp(52)));root.addView(controls);
+        flip.setContentDescription("تبديل الكاميرا");flip.setTextSize(25);controls.addView(flip,new LinearLayout.LayoutParams(dp(52),dp(52)));bottomPanel.addView(controls,new LinearLayout.LayoutParams(-1,-2));
+        root.addView(bottomPanel,wide?new LinearLayout.LayoutParams(dp(270),-1):new LinearLayout.LayoutParams(-1,-2));
         updateModes();
-        setContentView(root);
+        ScrollView screen=new ScrollView(this);screen.setFillViewport(true);screen.addView(root,new ScrollView.LayoutParams(-1,-2));setContentView(screen);
         android.content.SharedPreferences prefs=getSharedPreferences("photos",MODE_PRIVATE);
         String saved=prefs.getString("last",null), original=prefs.getString("original",null);
         if(saved!=null)lastPhoto=Uri.parse(saved);
@@ -262,32 +298,41 @@ public final class MainActivity extends Activity {
             public void onSurfaceTextureUpdated(SurfaceTexture t){
                 if(!ready)return;
                 long now=SystemClock.elapsedRealtime();
-                if(!firstPreview){firstPreview=true;openMs=now-openStart;previewTimes.add(openMs);frameWindow=now;frameCount=0;}
+                if(!firstPreview){firstPreview=true;openMs=now-openStart;previewTimes.add(openMs);measure(metricProfile()+"/open",openMs);frameWindow=now;frameCount=0;}
                 if(++frameCount>1&&now-frameWindow>=1000){previewFps=1000.0*(frameCount-1)/(now-frameWindow);frameWindow=now;frameCount=1;}
                 if((histogramEnabled||peakingEnabled)&&!busy.get()&&now-analysisAt>=650)analyzePreview(now);
             }
         });
-        if(checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{Manifest.permission.CAMERA},7);
+        if(checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED&&!settings.getBoolean("cameraPermissionAsked",false))requestPermissions(new String[]{Manifest.permission.CAMERA},7);
         updateControls();
     }
-    @Override protected void onResume(){super.onResume();if(orientationListener!=null&&orientationListener.canDetectOrientation())orientationListener.enable();active=true;if(cameraThread==null){cameraThread=new HandlerThread("adasa-camera");cameraThread.start();cam=new Handler(cameraThread.getLooper());}restart();}
+    @Override public void onConfigurationChanged(android.content.res.Configuration config){
+        super.onConfigurationChanged(config);
+        boolean wide=config.orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+        root.setOrientation(wide?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
+        stage.setLayoutParams(wide?new LinearLayout.LayoutParams(0,-1,1):new LinearLayout.LayoutParams(-1,0,1));
+        bottomPanel.setLayoutParams(wide?new LinearLayout.LayoutParams(dp(270),-1):new LinearLayout.LayoutParams(-1,-2));
+        preview.post(this::applyTransform);
+    }
+    @Override protected void onResume(){super.onResume();getSystemService(DisplayManager.class).registerDisplayListener(displayListener,new Handler(Looper.getMainLooper()));if(orientationListener!=null&&orientationListener.canDetectOrientation())orientationListener.enable();active=true;if(cameraThread==null){cameraThread=new HandlerThread("adasa-camera");cameraThread.start();cam=new Handler(cameraThread.getLooper());}restart();}
     @Override protected void onPause(){
-        active=false;timerPending=false;stopVoice();if(orientationListener!=null)orientationListener.disable();stopCamera();
+        getSystemService(DisplayManager.class).unregisterDisplayListener(displayListener);active=false;timerPending=false;stopVoice();if(orientationListener!=null)orientationListener.disable();stopCamera();
         super.onPause();
     }
     @Override protected void onDestroy(){thumbnails.shutdown();HandlerThread thread=cameraThread;Handler h=cam;if(thread!=null&&h!=null){h.post(()->{closeResources();processor.shutdown();thread.quitSafely();});}else processor.shutdown();super.onDestroy();}
-    @Override public void onRequestPermissionsResult(int r,String[] p,int[] g){super.onRequestPermissionsResult(r,p,g);if(r==7){if(g.length>0&&g[0]==PackageManager.PERMISSION_GRANTED)restart();else message("يلزم إذن الكاميرا — اضغط هنا للمتابعة");}else if(r==9){if(g.length>0&&g[0]==PackageManager.PERMISSION_GRANTED)message("تم منح إذن الصوت؛ افتح الالتقاط الصوتي مجددًا");else message("لم يُمنح إذن الميكروفون");}else if(r==8){message(g.length>0&&g[0]==PackageManager.PERMISSION_GRANTED?"تم منح إذن الصوت؛ اضغط التسجيل":"رفض إذن الصوت؛ أوقف الصوت من الإعدادات لتسجيل صامت");}}
+    @Override public void onRequestPermissionsResult(int r,String[] p,int[] g){super.onRequestPermissionsResult(r,p,g);if(r==7){if(g.length>0)getSharedPreferences("camera",MODE_PRIVATE).edit().putBoolean("cameraPermissionAsked",true).apply();if(g.length>0&&g[0]==PackageManager.PERMISSION_GRANTED)restart();else message("يلزم إذن الكاميرا — اضغط هنا للمتابعة");}else if(r==9){if(g.length>0&&g[0]==PackageManager.PERMISSION_GRANTED)message("تم منح إذن الصوت؛ افتح الالتقاط الصوتي مجددًا");else message("لم يُمنح إذن الميكروفون");}else if(r==8){message(g.length>0&&g[0]==PackageManager.PERMISSION_GRANTED?"تم منح إذن الصوت؛ اضغط التسجيل":"رفض إذن الصوت؛ أوقف الصوت من الإعدادات لتسجيل صامت");}}
     private void retryCamera(){
         if(busy.get()||ready||!active)return;
         if(checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED){
-            if(shouldShowRequestPermissionRationale(Manifest.permission.CAMERA))requestPermissions(new String[]{Manifest.permission.CAMERA},7);
+            if(!getSharedPreferences("camera",MODE_PRIVATE).getBoolean("cameraPermissionAsked",false)||shouldShowRequestPermissionRationale(Manifest.permission.CAMERA))requestPermissions(new String[]{Manifest.permission.CAMERA},7);
             else new AlertDialog.Builder(this).setTitle("إذن الكاميرا").setMessage("فعّل إذن الكاميرا من إعدادات النظام للمتابعة.")
                 .setPositiveButton("فتح الإعدادات",(d,w)->startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+getPackageName()))))
                 .setNegativeButton("إلغاء",null).show();
         }else restart();
     }
     private void restart(){
-        if(!active||cam==null||checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED)return;
+        if(!active||cam==null)return;
+        if(checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED){openingRequested=false;message("يلزم إذن الكاميرا — اضغط هنا للمتابعة");return;}
         timerPending=false;stopVoice();analysisOverlay.clear();int token=++generation;openingRequested=true;ready=false;firstPreview=false;openStart=SystemClock.elapsedRealtime();deviceOpenMs=0;sessionMs=0;openMs=0;previewFps=0;updateControls();message("جارٍ فتح الكاميرا");
         SurfaceTexture texture=preview.isAvailable()?preview.getSurfaceTexture():null;
         cam.post(()->{closeResources();if(valid(token))open(token,texture);});
@@ -304,24 +349,40 @@ public final class MainActivity extends Activity {
         if(session!=null){session.close();session=null;}if(device!=null){device.close();device=null;}if(reader!=null){reader.close();reader=null;}if(surface!=null){surface.release();surface=null;}
         request=null;jpegSize=null;focusToken++;tapActive=false;latestAf=null;latestAe=null;latestMeter=0;latestExposureNs=0;latestIso=0;latestFrameNumber=-1;latestMeterRequest=null;currentPreviewRequest=null;if(capturePending&&firstFrame!=null)completeFrames(firstFrame,null);else if(capturePending){capturePending=false;awaitingImage=false;releaseCapture();}firstFrame=null;hdrSecond=null;hdrExposures.clear();rawFrame=null;rawResult=null;
     }
+    private static boolean usableSizes(Size[] sizes){
+        return sizes!=null&&Arrays.stream(sizes).anyMatch(size->size!=null&&size.getWidth()>0&&size.getHeight()>0);
+    }
     private void open(int token,SurfaceTexture texture){
+        currentTexture=texture;candidates.clear();
         try{
             CameraManager manager=getSystemService(CameraManager.class);
-            String chosen=cameraIds.get(front);CameraCharacteristics c=chosen==null?null:cameraInfo.get(chosen);
-            if(c==null){
-                // First compatible logical/main camera; cache metadata for fast resume and switching.
-                for(String id:manager.getCameraIdList()){
+            String preferred=cameraIds.get(front);
+            for(String id:manager.getCameraIdList()){
+                try{
                     CameraCharacteristics item=cameraInfo.get(id);
                     if(item==null){item=manager.getCameraCharacteristics(id);cameraInfo.put(id,item);}
                     Integer facing=item.get(CameraCharacteristics.LENS_FACING);
                     StreamConfigurationMap sm=item.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
-                    if(facing!=null&&facing==(front?CameraCharacteristics.LENS_FACING_FRONT:CameraCharacteristics.LENS_FACING_BACK)&&sm!=null&&sm.getOutputSizes(ImageFormat.JPEG)!=null&&sm.getOutputSizes(ImageFormat.JPEG).length>0&&sm.getOutputSizes(SurfaceTexture.class)!=null&&sm.getOutputSizes(SurfaceTexture.class).length>0){
-                        chosen=id;c=item;break;
+                    if(facing!=null&&facing==(front?CameraCharacteristics.LENS_FACING_FRONT:CameraCharacteristics.LENS_FACING_BACK)
+                            &&sm!=null&&usableSizes(sm.getOutputSizes(ImageFormat.JPEG))&&usableSizes(sm.getOutputSizes(SurfaceTexture.class))){
+                        if(id.equals(preferred))candidates.addFirst(id);else candidates.addLast(id);
                     }
-                }
-                if(chosen!=null)cameraIds.put(front,chosen);
+                }catch(CameraAccessException|RuntimeException ignored){}
             }
-            if(chosen==null||c==null)throw new IllegalStateException("camera unavailable");
+            tryNextCamera(token,"لا توجد كاميرا تدعم JPEG والمعاينة");
+        }catch(Exception e){if(valid(token))fail("تعذر قراءة الكاميرات");}
+    }
+    private boolean validAttempt(int token,int attempt){return valid(token)&&cameraAttempt==attempt;}
+    private void tryNextCamera(int token,String reason){
+        if(!valid(token))return;
+        int attempt=++cameraAttempt;
+        ready=false;closeResources();
+        String chosen=candidates.pollFirst();
+        if(chosen==null){fail(reason);return;}
+        currentCameraId=chosen;
+        try{
+            CameraManager manager=getSystemService(CameraManager.class);
+            CameraCharacteristics c=cameraInfo.get(chosen);
             characteristics=c;
             Float supportedZoom=c.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM);zoomMax=supportedZoom==null?1:Math.max(1,Math.min(8,supportedZoom));zoomRatio=Math.min(zoomRatio,zoomMax);
             burstSupported=CameraLab.has(c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES),CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_BURST_CAPTURE);
@@ -341,7 +402,7 @@ public final class MainActivity extends Activity {
             autoFlash=hasFlash&&CameraLab.has(aeModes,CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH);
             forcedFlash=hasFlash&&CameraLab.has(aeModes,CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH);
             if((flashMode==CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH&&!autoFlash)||(flashMode==CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH&&!forcedFlash))flashMode=CaptureRequest.CONTROL_AE_MODE_ON;
-            runOnUiThread(()->{if(valid(token)){exposure.setMax(Math.max(0,exposureMax-exposureMin));exposure.setProgress(exposureIndex-exposureMin);updateExposureLabel();updateFlashLabel();updateModes();updateControls();}});
+            runOnUiThread(()->{if(validAttempt(token,attempt)){exposure.setMax(Math.max(0,exposureMax-exposureMin));exposure.setProgress(exposureIndex-exposureMin);updateExposureLabel();updateFlashLabel();updateModes();updateControls();}});
             StreamConfigurationMap map=c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);if(map==null)throw new IllegalStateException("formats");
             jpegSize=chooseJpeg(map,fastResolution);
             Size[] videoSizes=map.getOutputSizes(MediaRecorder.class);
@@ -355,33 +416,36 @@ public final class MainActivity extends Activity {
             }}
             previewSize=choosePreview(map.getOutputSizes(SurfaceTexture.class),jpegSize);
             manager.openCamera(chosen,new CameraDevice.StateCallback(){
-                @Override public void onOpened(CameraDevice d){if(!valid(token)||jpegSize==null){d.close();return;}device=d;deviceOpenMs=SystemClock.elapsedRealtime()-openStart;if(surface!=null)configure(token);}
-                @Override public void onDisconnected(CameraDevice d){d.close();if(valid(token))fail("انقطع اتصال الكاميرا");}
-                @Override public void onError(CameraDevice d,int e){d.close();if(valid(token))fail("تعذر فتح الكاميرا ("+e+")");}
+                @Override public void onOpened(CameraDevice d){if(!validAttempt(token,attempt)||jpegSize==null){d.close();return;}device=d;deviceOpenMs=SystemClock.elapsedRealtime()-openStart;if(surface!=null)configure(token);}
+                @Override public void onDisconnected(CameraDevice d){d.close();if(validAttempt(token,attempt))tryNextCamera(token,"انقطع اتصال الكاميرا");}
+                @Override public void onError(CameraDevice d,int e){d.close();if(validAttempt(token,attempt))tryNextCamera(token,"تعذر فتح الكاميرا ("+e+")");}
             },cam);
             // Driver opening overlaps allocation and UI layout; no camera is kept open off-screen.
             reader=ImageReader.newInstance(jpegSize.getWidth(),jpegSize.getHeight(),(rawMode?ImageFormat.RAW_SENSOR:ImageFormat.JPEG),rawMode?2:3);
-            reader.setOnImageAvailableListener(r->{if(rawMode)receiveRaw(r,token);else receive(r,token);},cam);
-            if(texture!=null)attachPreview(token,texture);
-        }catch(Exception e){if(valid(token))fail("تعذر تشغيل الكاميرا");}
+            final boolean rawReader=rawMode;reader.setOnImageAvailableListener(r->{if(!validAttempt(token,attempt)||r!=reader)return;if(rawReader)receiveRaw(r,token);else receive(r,token);},cam);
+            if(currentTexture!=null)attachPreview(token,currentTexture);
+            cam.postDelayed(()->{if(validAttempt(token,attempt)&&!ready&&(device==null||surface!=null))tryNextCamera(token,"انتهت مهلة فتح الكاميرا");},5000);
+        }catch(Exception e){if(validAttempt(token,attempt))tryNextCamera(token,"تعذر تشغيل الكاميرا");}
     }
     private void attachPreview(int token,SurfaceTexture texture){
         if(!valid(token)||surface!=null||jpegSize==null)return;
+        currentTexture=texture;
         try{
             texture.setDefaultBufferSize(previewSize.getWidth(),previewSize.getHeight());
             surface=new Surface(texture);
             runOnUiThread(()->{if(valid(token))applyTransform();});
             if(device!=null)configure(token);
-        }catch(Exception e){if(valid(token))fail("تعذر تجهيز سطح المعاينة");}
+        }catch(Exception e){if(valid(token))tryNextCamera(token,"تعذر تجهيز سطح المعاينة");}
     }
     @SuppressWarnings("deprecation") private void configure(int token){
+        int attempt=cameraAttempt;
         try{
             request=device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);request.addTarget(surface);applyAuto(request);applyQuality(request,false);
             device.createCaptureSession(Arrays.asList(surface,reader.getSurface()),new CameraCaptureSession.StateCallback(){
-                public void onConfigured(CameraCaptureSession s){if(!valid(token)||device==null||request==null){s.close();return;}session=s;sessionMs=SystemClock.elapsedRealtime()-openStart;try{currentPreviewRequest=request.build();s.setRepeatingRequest(currentPreviewRequest,meterCallback,cam);ready=true;message("جاهز للتصوير");}catch(Exception e){fail("تعذر عرض المعاينة");}}
-                public void onConfigureFailed(CameraCaptureSession s){s.close();if(valid(token)){if(rawMode){rawMode=false;runOnUiThread(()->{if(valid(token)){updateModes();restart();}});}else fail("تعذر إعداد الكاميرا");}}
+                public void onConfigured(CameraCaptureSession s){if(!validAttempt(token,attempt)||device==null||request==null){s.close();return;}session=s;sessionMs=SystemClock.elapsedRealtime()-openStart;try{currentPreviewRequest=request.build();s.setRepeatingRequest(currentPreviewRequest,meterCallback,cam);ready=true;cameraIds.put(front,currentCameraId);message("جاهز للتصوير");}catch(Exception e){tryNextCamera(token,"تعذر عرض المعاينة");}}
+                public void onConfigureFailed(CameraCaptureSession s){s.close();if(validAttempt(token,attempt)){if(rawMode){rawMode=false;runOnUiThread(()->{if(valid(token)){updateModes();restart();}});}else tryNextCamera(token,"تعذر إعداد الكاميرا");}}
             },cam);
-        }catch(Exception e){fail("تعذر إعداد الكاميرا");}
+        }catch(Exception e){if(validAttempt(token,attempt))tryNextCamera(token,"تعذر إعداد الكاميرا");}
     }
     private void applyQuality(CaptureRequest.Builder b,boolean still){
         int[] noise=characteristics.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES);
@@ -424,6 +488,7 @@ public final class MainActivity extends Activity {
     private void tapFocus(float x,float y){
         if(!ready||busy.get()||cam==null)return;
         Matrix inverse=new Matrix();float[] p={x,y};if(preview.getTransform(null).invert(inverse))inverse.mapPoints(p);
+        if(fitPreview&&(p[0]<0||p[1]<0||p[0]>preview.getWidth()||p[1]>preview.getHeight()))return;
         final float u=Math.max(0,Math.min(1,p[0]/Math.max(1,preview.getWidth()))),v=Math.max(0,Math.min(1,p[1]/Math.max(1,preview.getHeight())));
         focusOverlay.show(x,y);
         cam.post(()->{
@@ -431,13 +496,11 @@ public final class MainActivity extends Activity {
             try{
                 Integer afMax=characteristics.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF),aeMax=characteristics.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE);
                 Integer sensor=characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION);
-                float a=front?1-u:u,b=v,sx=a,sy=b;
-                switch(sensor==null?90:sensor){
-                    case 90:sx=b;sy=1-a;break;
-                    case 180:sx=1-a;sy=1-b;break;
-                    case 270:sx=1-b;sy=a;break;
-                }
-                Rect crop=cropRegion;int box=Math.max(1,Math.min(crop.width(),crop.height())/8);
+                float[] point=PreviewGeometry.sensorPoint(sensor==null?90:sensor,front,u,v);
+                Rect crop=cropRegion;
+                point=PreviewGeometry.cropPoint(point[0],point[1],crop.width(),crop.height(),previewSize.getWidth(),previewSize.getHeight());
+                float sx=point[0],sy=point[1];
+                int box=Math.max(1,Math.min(crop.width(),crop.height())/8);
                 int left=Math.max(crop.left,Math.min(crop.right-box,crop.left+(int)(sx*crop.width())-box/2));
                 int top=Math.max(crop.top,Math.min(crop.bottom-box,crop.top+(int)(sy*crop.height())-box/2));
                 MeteringRectangle[] area={new MeteringRectangle(left,top,box,box,800)};
@@ -545,7 +608,7 @@ public final class MainActivity extends Activity {
         long pressed=SystemClock.elapsedRealtime();
         pendingSaves.incrementAndGet();captureSlot=true;
         updateControls();message("التقاط…");int token=generation;
-        shotEnhance=enhance;shotProfile=profile;shotKeepOriginal=keepOriginal;boolean requestNight=nightEnabled,requestFast=captureSpeed;int degrees=deviceDegrees;
+        shotEnhance=enhance;shotMetricProfile=metricMode();shotProfile=profile;shotKeepOriginal=keepOriginal;boolean requestNight=nightEnabled,requestFast=captureSpeed;int degrees=deviceDegrees;
         if(haptics)shutter.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
         if(!cam.post(()->{
             try{
@@ -735,8 +798,8 @@ public final class MainActivity extends Activity {
     private void completeFrames(byte[] bytes,byte[] second){
         long captured=SystemClock.elapsedRealtime();
         awaitingImage=false;capturePending=false;firstFrame=null;hdrSecond=null;hdrExposures.clear();boolean tapRegion=tapActive;if(needsMeterReset||tapRegion){resetTapRegions();resetMetering();}
-        boolean useEnhancer=shotEnhance;ImageProfile useProfile=shotProfile;boolean preserve=shotKeepOriginal;double hdrRatio=shotHdrRatio;long started=shotStart;
-        lastCaptureMs=captured-started;captureTimes.add(lastCaptureMs);
+        boolean useEnhancer=shotEnhance;ImageProfile useProfile=shotProfile;boolean preserve=shotKeepOriginal;double hdrRatio=shotHdrRatio;long started=shotStart;String sampleProfile=shotMetricProfile;
+        lastCaptureMs=captured-started;captureTimes.add(lastCaptureMs);measure(sampleProfile+"/capture",lastCaptureMs);
         lastMeterMs=shotSubmitted>0?shotSubmitted-started:0;
         lastShutterMs=shotStartedCallback>0?shotStartedCallback-started:-1;
         lastJpegMs=shotSubmitted>0?captured-shotSubmitted:0;
@@ -749,10 +812,10 @@ public final class MainActivity extends Activity {
                 PhotoStore.Result saved=PhotoStore.save(getApplicationContext(),bytes,second,useEnhancer,useProfile,preserve,hdrRatio,u->{remember(u,u);});
                 Uri finalUri=saved.improved()!=null?saved.improved():saved.original();
                 remember(saved.original(),finalUri);
-                result=saved.status();
+                result=saved.status();measure(sampleProfile+"/save",SystemClock.elapsedRealtime()-captured);
             }catch(Exception|OutOfMemoryError e){result="تعذر حفظ الصورة؛ تحقق من المساحة";}
             finally{long finished=SystemClock.elapsedRealtime();lastSaveMs=finished-captured;lastProcessingMs=finished-processingStart;saveTimes.add(lastSaveMs);pendingSaves.decrementAndGet();}
-            String finalResult=result;runOnUiThread(()->{if(!isDestroyed()){if(!busy.get())status.setText(finalResult);updateControls();}});
+            String finalResult=result;runOnUiThread(()->{if(!isDestroyed()){if(!busy.get()&&ready)status.setText(finalResult);updateControls();}});
         });}catch(RejectedExecutionException e){pendingSaves.decrementAndGet();message("تعذر بدء الحفظ");}
     }
     private void remember(Uri original,Uri result){
@@ -774,25 +837,23 @@ public final class MainActivity extends Activity {
         if(previewSize==null||preview.getWidth()==0||preview.getHeight()==0)return;
         float w=preview.getWidth(),h=preview.getHeight();
         int rotation=getWindowManager().getDefaultDisplay().getRotation();
-        Matrix m=new Matrix();RectF view=new RectF(0,0,w,h);
+        Matrix m=new Matrix();
         Integer sensor=characteristics==null?null:characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION);
-        int displayDegrees=rotation==Surface.ROTATION_90?90:rotation==Surface.ROTATION_180?180:rotation==Surface.ROTATION_270?270:0;
-        int relative=((sensor==null?90:sensor)-displayDegrees+360)%360;
-        boolean swapped=relative==90||relative==270;
-        float bw=swapped?previewSize.getHeight():previewSize.getWidth(),bh=swapped?previewSize.getWidth():previewSize.getHeight();
-        float scale=fitPreview?Math.min(w/bw,h/bh):Math.max(w/bw,h/bh);m.setScale(bw*scale/w,bh*scale/h,w/2,h/2);
-        // Preview transform is subject to real-device verification.
-        if(displayDegrees!=0)m.postRotate(-displayDegrees,w/2,h/2);
+        int displayDegrees=rotation*90;
+        float[] scale=PreviewGeometry.scale(sensor==null?90:sensor,displayDegrees,previewSize.getWidth(),previewSize.getHeight(),(int)w,(int)h,fitPreview);
+        m.setScale(scale[0],scale[1],w/2,h/2);
+        // TextureView compensates sensor orientation. Rotate the scaled preview for display.
+        m.postRotate(-displayDegrees,w/2,h/2);
         preview.setTransform(m);
     }
-    private static Size chooseJpeg(StreamConfigurationMap map,boolean fast){Size[] sizes=map.getOutputSizes(ImageFormat.JPEG);long pixelLimit=fast?8_000_000:13_000_000;if(sizes==null||sizes.length==0)throw new IllegalStateException();Size best=null;for(Size s:sizes){long pixels=(long)s.getWidth()*s.getHeight();if(pixels<=pixelLimit&&(best==null||pixels>(long)best.getWidth()*best.getHeight()))best=s;}if(best!=null&&fast){
+    private static Size chooseJpeg(StreamConfigurationMap map,boolean fast){Size[] sizes=map.getOutputSizes(ImageFormat.JPEG);long pixelLimit=fast?8_000_000:13_000_000;if(sizes==null||sizes.length==0)throw new IllegalStateException();Size best=null;for(Size s:sizes){if(s==null||s.getWidth()<=0||s.getHeight()<=0)continue;long pixels=(long)s.getWidth()*s.getHeight();if(pixels<=pixelLimit&&(best==null||pixels>(long)best.getWidth()*best.getHeight()))best=s;}if(best!=null&&fast){
         Size preferred=best;long max=(long)best.getWidth()*best.getHeight();
-        for(Size candidate:sizes){long pixels=(long)candidate.getWidth()*candidate.getHeight();
+        for(Size candidate:sizes){if(candidate==null||candidate.getWidth()<=0||candidate.getHeight()<=0)continue;long pixels=(long)candidate.getWidth()*candidate.getHeight();
             if(pixels>=max*0.75&&pixels<=pixelLimit&&map.getOutputStallDuration(ImageFormat.JPEG,candidate)<map.getOutputStallDuration(ImageFormat.JPEG,preferred))preferred=candidate;
         }return preferred;
-    }if(best!=null)return best;return Arrays.stream(sizes).min(Comparator.comparingLong(s->(long)s.getWidth()*s.getHeight())).orElseThrow();}
-    private static Size choosePreview(Size[] sizes,Size jpeg){if(sizes==null||sizes.length==0)throw new IllegalStateException();double ratio=(double)jpeg.getWidth()/jpeg.getHeight();return Arrays.stream(sizes).min(Comparator.comparingDouble(s->Math.abs((double)s.getWidth()/s.getHeight()-ratio)*100+Math.abs((long)s.getWidth()*s.getHeight()-960L*720)/1000000.0+(Math.max(s.getWidth(),s.getHeight())>1280?20:0))).orElseThrow();}
-    private void fail(String s){int token=generation;ready=false;closeResources();runOnUiThread(()->{if(generation==token&&!ready)openingRequested=false;});message(s+" — اضغط لإعادة المحاولة");}
+    }if(best!=null)return best;return Arrays.stream(sizes).filter(s->s!=null&&s.getWidth()>0&&s.getHeight()>0).min(Comparator.comparingLong(s->(long)s.getWidth()*s.getHeight())).orElseThrow();}
+    private static Size choosePreview(Size[] sizes,Size jpeg){if(sizes==null||sizes.length==0)throw new IllegalStateException();double ratio=(double)jpeg.getWidth()/jpeg.getHeight();return Arrays.stream(sizes).filter(s->s!=null&&s.getWidth()>0&&s.getHeight()>0).min(Comparator.comparingDouble(s->Math.abs((double)s.getWidth()/s.getHeight()-ratio)*100+Math.abs((long)s.getWidth()*s.getHeight()-960L*720)/1000000.0+(Math.max(s.getWidth(),s.getHeight())>1280?20:0))).orElseThrow();}
+    private void fail(String s){int token=generation;cameraAttempt++;ready=false;closeResources();runOnUiThread(()->{if(generation==token&&!ready){openingRequested=false;message(s+" — اضغط لإعادة المحاولة");}});}
     private void message(String s){runOnUiThread(()->{if(!isDestroyed()){status.setText(s);updateControls();}});}
     private void selectPhotoMode(boolean improved,boolean lowLight){
         if(busy.get())return;boolean restartNeeded=rawMode;rawMode=false;videoMode=false;hdrMode=false;enhance=improved;nightEnabled=lowLight;
@@ -803,12 +864,20 @@ public final class MainActivity extends Activity {
         if(normalMode==null)return;
         proButton.setTextColor(manual?GOLD:FG);applyFilterPreview();
         normalMode.setSelected(!hdrMode&&!videoMode&&!rawMode&&!enhance);smart.setSelected(!hdrMode&&!videoMode&&!rawMode&&enhance&&!nightEnabled);night.setSelected(nightEnabled);rawButton.setSelected(rawMode);hdrButton.setSelected(hdrMode);videoButton.setSelected(videoMode);
+        for(TextView mode:new TextView[]{normalMode,smart,night,hdrButton,rawButton,videoButton}){
+            String name=mode==normalMode?"أصلي":mode==smart?"ذكي":mode==night?"ليل":mode==hdrButton?"HDR":mode==rawButton?"RAW":"فيديو";
+            mode.setText(mode.isSelected()?name+" ✓":name);
+        }
         normalMode.setTextColor(!hdrMode&&!videoMode&&!rawMode&&!enhance?GOLD:FG);smart.setTextColor(!hdrMode&&!videoMode&&!rawMode&&enhance&&!nightEnabled?GOLD:FG);night.setTextColor(nightEnabled?GOLD:FG);rawButton.setTextColor(rawMode?GOLD:FG);rawButton.setBackground(pill(rawMode?0xff30483f:0xff1d292b,13,0));hdrButton.setTextColor(hdrMode?GOLD:FG);hdrButton.setBackground(pill(hdrMode?0xff30483f:0xff1d292b,13,0));videoButton.setTextColor(videoMode?GOLD:FG);videoButton.setBackground(pill(videoMode?0xff30483f:0xff1d292b,13,0));
         normalMode.setBackground(pill(!hdrMode&&!videoMode&&!rawMode&&!enhance?0xff30483f:0xff1d292b,13,0));smart.setBackground(pill(!hdrMode&&!videoMode&&!rawMode&&enhance&&!nightEnabled?0xff30483f:0xff1d292b,13,0));night.setBackground(pill(nightEnabled?0xff30483f:0xff1d292b,13,0));updateControls();
     }
     private void updateControls(){
         if(shutter==null)return;
         boolean can=ready&&!timerPending&&!busy.get()&&pendingSaves.get()<QUEUE_LIMIT, adjust=ready&&!busy.get();
+        boolean retry=!ready&&!openingRequested&&!busy.get();
+        status.setClickable(retry);status.setFocusable(retry);status.setMinimumHeight(retry?dp(48):0);
+        galleryControl.setContentDescription(lastPhoto==null?"لا توجد صورة محفوظة":"فتح آخر صورة محفوظة");
+        flip.setContentDescription(front?"التبديل إلى الكاميرا الخلفية":"التبديل إلى الكاميرا الأمامية");
         shutter.setEnabled(can||recording);shutter.invalidate();videoButton.setEnabled(adjust&&videoSupported);hdrButton.setEnabled(adjust&&manualSupported&&burstSupported);hdrButton.setAlpha(hdrButton.isEnabled()?1f:.4f);videoButton.setAlpha(videoButton.isEnabled()?1f:.4f);zoomMinus.setEnabled(adjust&&zoomRatio>1);zoomPlus.setEnabled(adjust&&zoomRatio<zoomMax);proButton.setEnabled(adjust&&manualSupported&&!videoMode);rawButton.setEnabled(adjust&&rawSupported);rawButton.setAlpha(rawButton.isEnabled()?1f:.4f);filterButton.setEnabled(!busy.get()&&!rawMode&&!videoMode);timerButton.setEnabled(!busy.get());shutter.setAlpha(can||recording?1f:.45f);shutter.setContentDescription(videoMode?(recording?"إيقاف تسجيل الفيديو":"بدء تسجيل الفيديو"):"التقاط صورة");flip.setEnabled(!busy.get());zoom.setEnabled(adjust);
         smart.setEnabled(!busy.get());normalMode.setEnabled(!busy.get());night.setEnabled(adjust&&!manual&&burstSupported);night.setAlpha(night.isEnabled()?1f:.4f);
         flash.setEnabled(adjust&&!hdrMode&&!videoMode&&!manual&&!nightEnabled&&(autoFlash||forcedFlash));flash.setAlpha(flash.isEnabled()?1f:.45f);
@@ -940,7 +1009,7 @@ public final class MainActivity extends Activity {
         }).setNeutralButton("التقاط صوتي",(d,w)->voiceCapture()).setNegativeButton("إلغاء",null).show();
     }
     private void showLab(){thumbnails.execute(()->{try{
-        String report="عيّنات جلسة الاستخدام (متنوعة الأوضاع):\nمعاينة: "+previewTimes.summary()+"\nالتقاط: "+captureTimes.summary()+"\nحفظ: "+saveTimes.summary()+"\nانتظار طابور آخر حفظ: "+lastQueueMs+" ms\nعمل المعالجة والحفظ: "+lastProcessingMs+" ms\nFPS المعاينة: "+String.format(Locale.ROOT,"%.1f",previewFps)+"\nالدقة الفعلية: "+jpegSize+"\nوضع الأداء: "+(fastResolution?"سريع":"جودة")+"\nزمن أول معاينة: "+openMs+" ms\nفتح الجهاز (من بدء الفتح): "+deviceOpenMs+" ms\nتهيئة الجلسة (من بدء الفتح): "+sessionMs+" ms\nزمن آخر التقاط (الضغط إلى JPEG/DNG): "+lastCaptureMs+" ms\nالضغط إلى إرسال الطلب: "+lastMeterMs+" ms\nالضغط إلى إشعار بدء الالتقاط: "+(lastShutterMs<0?"غير متاح":lastShutterMs+" ms")+"\nإرسال الطلب إلى استلام الإطار: "+lastJpegMs+" ms\nزمن آخر حفظ ومعالجة (يشمل انتظار الطابور): "+lastSaveMs+" ms\nحالة الحرارة: "+getSystemService(PowerManager.class).getCurrentThermalStatus()+"\nذاكرة Java المستخدمة MB: "+(Runtime.getRuntime().totalMemory()-Runtime.getRuntime().freeMemory())/1048576+"\n\n"+CameraLab.describe(this);runOnUiThread(()->{if(isDestroyed())return;TextView t=label(report,13,FG);t.setTextIsSelectable(true);t.setPadding(dp(16),dp(12),dp(16),dp(12));ScrollView scroll=new ScrollView(this);scroll.addView(t);
+        String report="عيّنات جلسة الاستخدام (متنوعة الأوضاع):\nمعاينة: "+previewTimes.summary()+"\nالتقاط: "+captureTimes.summary()+"\nحفظ: "+saveTimes.summary()+"\nانتظار طابور آخر حفظ: "+lastQueueMs+" ms\nعمل المعالجة والحفظ: "+lastProcessingMs+" ms\nFPS المعاينة: "+String.format(Locale.ROOT,"%.1f",previewFps)+"\nالدقة الفعلية: "+jpegSize+"\nوضع الأداء: "+(fastResolution?"سريع":"جودة")+"\nزمن أول معاينة: "+openMs+" ms\nفتح الجهاز (من بدء الفتح): "+deviceOpenMs+" ms\nتهيئة الجلسة (من بدء الفتح): "+sessionMs+" ms\nزمن آخر التقاط (الضغط إلى JPEG/DNG): "+lastCaptureMs+" ms\nالضغط إلى إرسال الطلب: "+lastMeterMs+" ms\nالضغط إلى إشعار بدء الالتقاط: "+(lastShutterMs<0?"غير متاح":lastShutterMs+" ms")+"\nإرسال الطلب إلى استلام الإطار: "+lastJpegMs+" ms\nزمن آخر حفظ ومعالجة (يشمل انتظار الطابور): "+lastSaveMs+" ms\nحالة الحرارة: "+getSystemService(PowerManager.class).getCurrentThermalStatus()+"\nذاكرة Java المستخدمة MB: "+(Runtime.getRuntime().totalMemory()-Runtime.getRuntime().freeMemory())/1048576+"\n\n"+latencyReport()+"\n"+CameraLab.describe(this);runOnUiThread(()->{if(isDestroyed())return;TextView t=label(report,13,FG);t.setTextIsSelectable(true);t.setPadding(dp(16),dp(12),dp(16),dp(12));ScrollView scroll=new ScrollView(this);scroll.addView(t);
         new AlertDialog.Builder(this).setTitle("مختبر الكاميرا").setView(scroll).setPositiveButton("إغلاق",null).setNeutralButton("نسخ التقرير",(d,w)->{android.content.ClipboardManager c=getSystemService(android.content.ClipboardManager.class);c.setPrimaryClip(ClipData.newPlainText("Adasa camera report",report));}).show();});
     }catch(Exception e){message("تعذر قراءة قدرات الكاميرا");}});}
     private void openLast(){
@@ -967,9 +1036,9 @@ public final class MainActivity extends Activity {
     }
     private void openGallery(Uri u){try{Intent i=new Intent(Intent.ACTION_VIEW).setDataAndType(u,"image/jpeg").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);startActivity(i);}catch(ActivityNotFoundException e){message("الصورة محفوظة في المعرض");}}
 
-    private final class ShutterView extends TextView{
+    private final class ShutterView extends Button{
         private final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
-        ShutterView(){super(MainActivity.this);}
+        ShutterView(){super(MainActivity.this);setBackground(null);setPadding(0,0,0,0);setFocusable(true);}
         @Override protected void drawableStateChanged(){super.drawableStateChanged();invalidate();}
         @Override protected void onDraw(Canvas c){
             float x=getWidth()/2f,y=getHeight()/2f,r=Math.min(x,y)-dp(2);
@@ -1018,7 +1087,7 @@ public final class MainActivity extends Activity {
     }
     private LinearLayout row(){LinearLayout r=new LinearLayout(this);r.setGravity(Gravity.CENTER_VERTICAL);r.setOrientation(LinearLayout.HORIZONTAL);return r;}
     private TextView label(String t,int size,int color){TextView v=new TextView(this);v.setText(t);v.setTextSize(size);v.setTextColor(color);v.setGravity(Gravity.CENTER_VERTICAL);return v;}
-    private TextView button(String t,Runnable r){Button v=new Button(this);v.setText(t);v.setTextSize(13);v.setTextColor(FG);v.setAllCaps(false);v.setMinWidth(0);v.setMinHeight(0);v.setMinimumWidth(0);v.setMinimumHeight(0);v.setPadding(dp(3),0,dp(3),0);v.setGravity(Gravity.CENTER);v.setBackground(pill(0xc9213032,12,0));v.setOnClickListener(x->r.run());return v;}
+    private TextView button(String t,Runnable r){Button v=new Button(this);v.setText(t);v.setTextSize(13);v.setTextColor(FG);v.setAllCaps(false);v.setMinWidth(0);v.setMinHeight(dp(48));v.setMinimumWidth(0);v.setMinimumHeight(dp(48));v.setPadding(dp(3),0,dp(3),0);v.setGravity(Gravity.CENTER);v.setBackground(pill(0xc9213032,12,0));v.setOnClickListener(x->r.run());return v;}
     private GradientDrawable pill(int color,int radius,int stroke){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));if(stroke!=0)d.setStroke(dp(2),stroke);return d;}
     private int dp(int value){return Math.round(value*getResources().getDisplayMetrics().density);}
 }

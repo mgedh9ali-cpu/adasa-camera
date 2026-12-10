@@ -1,0 +1,50 @@
+package com.adasa.camera;
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.media.ExifInterface;
+import android.net.Uri;
+import android.os.Bundle;
+import java.io.*;
+public final class DeviceChecks extends Instrumentation {
+    @Override public void onCreate(Bundle args){super.onCreate(args);start();}
+    @Override public void onStart(){
+        Bundle report=new Bundle(),test=new Bundle();
+        test.putString("id","AdasaDeviceChecks");test.putString("class",getClass().getName());test.putString("test","verifyPhotoStore");test.putInt("numtests",1);test.putInt("current",1);
+        sendStatus(1,test);
+        try{
+            verifyPhotoStore();report.putString("stream","\nPASS MediaStore publication, JPEG orientation and GPS removal\n");
+            sendStatus(0,test);finish(Activity.RESULT_OK,report);
+        }catch(Throwable failure){
+            String stack=android.util.Log.getStackTraceString(failure);report.putString("stream","\nFAIL "+stack);
+            test.putString("stack",stack);sendStatus(-2,test);finish(Activity.RESULT_CANCELED,report);
+        }
+    }
+    private void verifyPhotoStore() throws Exception{
+        Context c=getTargetContext();File sample=File.createTempFile("adasa-test-",".jpg",c.getCacheDir());Uri saved=null;
+        try{
+            Bitmap bitmap=Bitmap.createBitmap(64,48,Bitmap.Config.ARGB_8888);
+            try{bitmap.eraseColor(Color.rgb(38,42,46));try(OutputStream out=new FileOutputStream(sample)){if(!bitmap.compress(Bitmap.CompressFormat.JPEG,95,out))throw new IOException("encode");}}
+            finally{bitmap.recycle();}
+            ExifInterface exif=new ExifInterface(sample.getAbsolutePath());exif.setAttribute(ExifInterface.TAG_ORIENTATION,"6");
+            exif.setAttribute(ExifInterface.TAG_GPS_LATITUDE,"12/1,20/1,42/1");exif.setAttribute(ExifInterface.TAG_GPS_LATITUDE_REF,"N");
+            exif.setAttribute(ExifInterface.TAG_GPS_LONGITUDE,"67/1,53/1,24/1");exif.setAttribute(ExifInterface.TAG_GPS_LONGITUDE_REF,"E");exif.saveAttributes();
+            byte[] jpeg;
+            try(InputStream in=new FileInputStream(sample);ByteArrayOutputStream out=new ByteArrayOutputStream()){
+                byte[] buffer=new byte[8192];int n;while((n=in.read(buffer))!=-1)out.write(buffer,0,n);jpeg=out.toByteArray();
+            }
+            PhotoStore.Result result=PhotoStore.save(c,jpeg,null,false,com.adasa.core.ImageProfile.NONE,true,0,uri->{});saved=result.original();
+            if(saved==null||result.improved()!=null)throw new AssertionError("original missing or unexpected improvement");
+            try(InputStream in=c.getContentResolver().openInputStream(saved)){
+                ExifInterface actual=new ExifInterface(in);
+                if(actual.getLatLong(new float[2])||actual.getAttribute(ExifInterface.TAG_GPS_LATITUDE)!=null)throw new AssertionError("GPS remains");
+                if(actual.getAttributeInt(ExifInterface.TAG_ORIENTATION,0)!=6)throw new AssertionError("orientation lost");
+            }
+            try(android.database.Cursor row=c.getContentResolver().query(saved,new String[]{android.provider.MediaStore.Images.Media.IS_PENDING},null,null,null)){
+                if(row==null||!row.moveToFirst()||row.getInt(0)!=0)throw new AssertionError("photo not published");
+            }
+        }finally{if(saved!=null)c.getContentResolver().delete(saved,null,null);sample.delete();}
+    }
+}
