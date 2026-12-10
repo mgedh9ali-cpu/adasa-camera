@@ -66,6 +66,25 @@ public final class CoreChecks {
         check(!CaptureTiming.fastPath(false,false,true,true,true),"speed rejects stale metering");
         check(!CaptureTiming.fastPath(true,false,false,true,true),"speed rejects unstable AE");
         check(!CaptureTiming.fastPath(true,false,true,false,true),"speed preserves flash");
+        check(ImageProfile.NONE.transform(0xff123456)==0xff123456,"no filter preserves original");
+        check(ImageProfile.MONO.transform(0xff808080)==0xff808080,"mono neutral");
+        check(ImageProfile.WARM.transform(0xff808080)>0xff808080,"warm profile");
+        check(ImageProfile.COOL.transform(0xff808080)<0xff808080,"cool profile");
+        check(ImageProfile.DETAIL.transform(0xff123456)==0xff123456,"detail color identity");
+        check(ImageProfile.detail(0xff808080,0xff808080,0xff808080)==0xff808080,"no synthetic flat detail");
+        check(ImageProfile.detail(0xff505050,0xff606060,0xff505050)>0xff606060,"detail sharpens edge conservatively");
+        for(ImageProfile profile:ImageProfile.values())check((profile.transform(0xffe0f010)>>>24)==255,"alpha preserved "+profile);
+        HdrFusion hdr=new HdrFusion(4);
+        check(hdr.normalized(0xff808080)>0xff808080,"exposure normalization");
+        check(hdr.merge(0xff505050,0xff303030)==0xff505050,"HDR preserves midtones");
+        check(hdr.merge(0xffeeeeee,0xff101010)==0xffeeeeee,"HDR rejects gross motion");
+        check(hdr.merge(0xffffffff,0xffababab)!=0xffffffff,"HDR highlight rolloff");
+        try{new HdrFusion(Double.NaN);throw new AssertionError("invalid exposure ratio");}catch(IllegalArgumentException ex){check(true,"HDR validates exposure");}
+        int[] flat=new int[16];java.util.Arrays.fill(flat,0xff808080);
+        var stats=SceneAnalysis.analyze(flat,4,4,true);
+        check(stats.histogram()[16]==16&&stats.sharpness()==0,"flat luminance histogram");
+        check(java.util.Arrays.stream(stats.peaking()).allMatch(n->n==0),"no edges in flat image");
+        flat[5]=0xffffffff;check(SceneAnalysis.analyze(flat,4,4,true).sharpness()>0,"local edge analysis");
         System.out.println("Passed "+checks+" checks");
     }
 }

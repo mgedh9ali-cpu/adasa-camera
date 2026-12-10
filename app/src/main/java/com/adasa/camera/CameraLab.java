@@ -24,6 +24,13 @@ final class CameraLab {
             s.append("ISO: ").append(c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)).append("\nExposure ns: ").append(c.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)).append("\n");
             s.append("OIS modes: ").append(Arrays.toString(c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION))).append("\n");
             s.append("EIS modes: ").append(Arrays.toString(c.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES))).append("\n");
+            s.append("RAW sizes: ").append(map==null||!has(capabilities,CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW)?"unsupported":Arrays.toString(map.getOutputSizes(ImageFormat.RAW_SENSOR))).append("\n");
+            s.append("PRIVATE reprocessing: ").append(has(capabilities,CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_PRIVATE_REPROCESSING)).append("\n");
+            s.append("YUV reprocessing: ").append(has(capabilities,CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_YUV_REPROCESSING)).append("\n");
+            s.append("FPS ranges: ").append(Arrays.toString(c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES))).append("\n");
+            if(map!=null&&map.getOutputSizes(ImageFormat.JPEG)!=null)for(Size size:map.getOutputSizes(ImageFormat.JPEG)){
+                s.append("JPEG ").append(size).append(" stall ").append(map.getOutputStallDuration(ImageFormat.JPEG,size)/1_000_000).append(" ms\n");
+            }
             s.append("JPEG: ").append(map==null?"unknown":Arrays.toString(map.getOutputSizes(ImageFormat.JPEG))).append("\n");
             s.append("YUV: ").append(map==null?"unknown":Arrays.toString(map.getOutputSizes(ImageFormat.YUV_420_888))).append("\n");
             if(android.os.Build.VERSION.SDK_INT>=31){
