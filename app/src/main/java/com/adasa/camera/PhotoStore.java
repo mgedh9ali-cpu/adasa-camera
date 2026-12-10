@@ -14,6 +14,7 @@ import com.adasa.core.ColorFusion;
 import com.adasa.core.JpegPrivacy;
 import com.adasa.core.ProcessingBudget;
 import com.adasa.core.PhotoPipeline;
+import com.adasa.core.ColorLut;
 import java.util.function.Consumer;
 import java.io.*;
 import java.util.UUID;
@@ -63,7 +64,7 @@ final class PhotoStore {
             boolean canFuse=wantsFusion&&hasBudget(c,pixelCount,2)&&thermalAllows(c);
             if((!enhance||!tone.active())&&!canFuse&&profile==ImageProfile.NONE)return new Result(original,null,wantsFusion?"حُفظ الأصل؛ تخطي الدمج بسبب الذاكرة أو الحرارة":"حُفظت الصورة؛ الإضاءة متوازنة");
             if(!hasBudget(c,pixelCount,1))return new Result(original,null,"حُفظ الأصل؛ ذاكرة المعالجة محدودة");
-            BitmapFactory.Options opts=new BitmapFactory.Options();opts.inMutable=true;opts.inPreferredConfig=Bitmap.Config.ARGB_8888;
+            BitmapFactory.Options opts=new BitmapFactory.Options();opts.inMutable=true;opts.inPreferredConfig=Bitmap.Config.ARGB_8888;opts.inPreferredColorSpace=ColorSpace.get(ColorSpace.Named.SRGB);
             bitmap=BitmapFactory.decodeByteArray(jpeg,0,jpeg.length,opts);
             if(bitmap==null)return new Result(original,null,"حُفظ الأصل؛ تعذر التحسين");
             int w=bitmap.getWidth(),h=bitmap.getHeight();
@@ -109,6 +110,7 @@ final class PhotoStore {
             if((!enhance||!tone.active())&&!fused&&!selectedSecond&&profile==ImageProfile.NONE)return new Result(original,null,canFuse?"حُفظ الأصل؛ لم يتطابق الإطار الإضافي":"حُفظ الأصل؛ تخطي الدمج بسبب الذاكرة أو الحرارة أو اختلاف الدقة");
             // Bulk strip IO and integer LUT replace per-pixel Bitmap.getPixel/double operations.
             long changedFusion=0,changedColor=0;boolean applyTone=enhance&&tone.active(),applyProfile=profile!=ImageProfile.NONE&&profile!=ImageProfile.DETAIL;
+            ColorLut lut=applyProfile?ColorLut.forProfile(profile):null;
             final int strip=24;int[] pixels=new int[w*strip],other=fused?new int[w*strip]:null;
             for(int y=0;y<h;y+=strip){
                 int rows=Math.min(strip,h-y);bitmap.getPixels(pixels,0,w,0,y,w,rows);
@@ -127,7 +129,7 @@ final class PhotoStore {
                 }
                 if(applyTone||applyProfile)for(int i=0;i<w*rows;i++){
                     int before=pixels[i],after=applyTone?tone.apply(before):before;
-                    if(applyProfile){int filtered=profile.transform(after);after=strength>=100?filtered:PhotoPipeline.mix(after,filtered,strength);}
+                    if(lut!=null)after=lut.apply(after,strength);
                     if(after!=before)changedColor++;pixels[i]=after;
                 }
                 bitmap.setPixels(pixels,0,w,0,y,w,rows);

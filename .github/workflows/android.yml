@@ -15,6 +15,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - run: python3 scripts/check-privacy.py
       - run: ./scripts/test-core.sh
   android-source:
     runs-on: ubuntu-latest

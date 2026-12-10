@@ -4,7 +4,7 @@
     <uses-feature android:name="android.hardware.microphone" android:required="false"/>
     <uses-feature android:name="android.hardware.camera.any" android:required="true"/>
     <queries><intent><action android:name="android.speech.RecognitionService"/></intent></queries>
-    <application android:label="عدسة" android:theme="@style/AppTheme" android:icon="@drawable/ic_adasa" android:allowBackup="false" android:supportsRtl="true">
+    <application android:label="عدسة" android:theme="@style/AppTheme" android:icon="@drawable/ic_adasa" android:allowBackup="false" android:fullBackupContent="false" android:dataExtractionRules="@xml/data_extraction_rules" android:usesCleartextTraffic="false" android:supportsRtl="true">
         <activity android:name="com.adasa.camera.MainActivity" android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" android:exported="true">
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
         </activity>

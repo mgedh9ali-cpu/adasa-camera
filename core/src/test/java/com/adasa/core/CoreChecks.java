@@ -164,6 +164,35 @@ public final class CoreChecks {
         check(profileTimings.summary().count()==0,"empty performance samples");
         for(int i=1;i<=110;i++)profileTimings.add(i);
         check(profileTimings.summary().count()==100&&profileTimings.summary().p50()==60&&profileTimings.summary().p95()==105&&profileTimings.summary().max()==110,"bounded p50/p95 performance samples");
+        // A self-contained color chart: exact endpoints, monotonic neutrals and bounded
+        // interpolation vs the analytic profile from which the shared preview atlas is built.
+        int[] chart={0xff000000,0xffffffff,0xff808080,0xff734c39,0xffc28f70,0xff627a9d,0xff576c43,0xffd7c6a9,0xff2671b2,0xffb83529};
+        for(ImageProfile profile:ImageProfile.values()){
+            ColorLut lut=ColorLut.forProfile(profile);int worst=0;
+            for(int pixel:chart){
+                int actual=lut.apply(pixel,100),expected=profile.transform(pixel);
+                for(int sh=0;sh<=16;sh+=8)worst=Math.max(worst,Math.abs((actual>>>sh&255)-(expected>>>sh&255)));
+                check(lut.apply(pixel,0)==pixel,"LUT off "+profile+" "+Integer.toHexString(pixel));
+            }
+            check(worst<=6,"synthetic color chart LUT "+profile+" max="+worst);
+            check(lut.atlasPixels().length==33*33*33,"shared atlas size "+profile);
+        }
+        int[] goldenInput={0xff734c39,0xffc28f70,0xff627a9d,0xff576c43,0xff808080};
+        int[][] golden={{0xff774c36,0xffc68f6c,0xff667a99,0xff5b6c3f,0xff84807c},
+            {0xff704c3d,0xffbe8f74,0xff5e7aa1,0xff536c47,0xff7c8084},
+            {0xff744c38,0xffc38f6f,0xff607aa1,0xff566d40,0xff808080},
+            {0xff554944,0xffa89990,0xff707782,0xff5c6256,0xff818181}};
+        ImageProfile[] goldenProfiles={ImageProfile.WARM,ImageProfile.COOL,ImageProfile.VIVID,ImageProfile.DOCUMENT};
+        for(int p=0;p<goldenProfiles.length;p++){
+            int[] actual=new int[goldenInput.length];for(int j=0;j<actual.length;j++)actual[j]=ColorLut.forProfile(goldenProfiles[p]).apply(goldenInput[j],70);
+            check(java.util.Arrays.equals(actual,golden[p]),"fixed golden color chart "+goldenProfiles[p]);
+        }
+        int[] atlas=ColorLut.forProfile(ImageProfile.WARM).atlasPixels();
+        check(atlas[32]==ImageProfile.WARM.transform(0xffff0000)&&atlas[32*33]==ImageProfile.WARM.transform(0xff0000ff)&&atlas[32*33*33]==ImageProfile.WARM.transform(0xff00ff00),"LUT axis order matches GPU atlas");
+        int[] zebras=SceneAnalysis.zebra(new int[]{0xffffffff,0xff808080,0xff000000,0xffffffff},2,2);
+        check(zebras[0]!=0&&zebras[1]==0&&zebras[2]==0,"zebra only bright sampled pixels");
+        check(VideoLimits.avcBitrate(1920,1080,30,2)>VideoLimits.avcBitrate(1920,1080,30,1)&&VideoLimits.avcBitrate(1920,1080,30,1)>VideoLimits.avcBitrate(1920,1080,30,0),"video quality bitrate tiers");
+        check(VideoLimits.avcBitrate(7680,4320,60,2)==24_000_000,"video bitrate hard cap");
         jpegPrivacyChecks();
         System.out.println("Passed "+checks+" checks");
     }
@@ -178,6 +207,8 @@ public final class CoreChecks {
         for(int marker:new int[]{225,237,254}){
             tagged.write(new byte[]{(byte)255,(byte)marker,0,(byte)(secret.length+2)});tagged.write(secret);
         }
+        byte[] fake="ICC_PROFILE\0\u0001\u0001GPS-SECRET".getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+        tagged.write(new byte[]{(byte)255,(byte)226,0,(byte)(fake.length+2)});tagged.write(fake);
         tagged.write(raw,2,raw.length-2);tagged.write(secret);
         var sanitized=new java.io.ByteArrayOutputStream();
         JpegPrivacy.write(tagged.toByteArray(),sanitized,6);
@@ -187,6 +218,12 @@ public final class CoreChecks {
         var before=javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(raw));
         var after=javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(result));
         check(java.util.Arrays.equals(before.getRGB(0,0,16,12,null,0,16),after.getRGB(0,0,16,12,null,0,16)),"JPEG pixels unchanged without recompress");
+        byte[] icc=java.awt.color.ICC_Profile.getInstance(java.awt.color.ColorSpace.CS_sRGB).getData();
+        var withIcc=new java.io.ByteArrayOutputStream();withIcc.write(raw,0,2);int len=icc.length+16;
+        withIcc.write(new byte[]{(byte)255,(byte)226,(byte)(len>>>8),(byte)len});
+        withIcc.write(new byte[]{'I','C','C','_','P','R','O','F','I','L','E',0,1,1});withIcc.write(icc);withIcc.write(raw,2,raw.length-2);
+        var cleanIcc=new java.io.ByteArrayOutputStream();JpegPrivacy.write(withIcc.toByteArray(),cleanIcc,1);
+        check(new String(cleanIcc.toByteArray(),java.nio.charset.StandardCharsets.ISO_8859_1).contains("ICC_PROFILE"),"valid ICC color profile retained");
         try{JpegPrivacy.write(java.util.Arrays.copyOf(raw,raw.length-1),new java.io.ByteArrayOutputStream(),1);throw new AssertionError("truncation accepted");}
         catch(java.io.IOException expected){check(true,"truncated JPEG rejected");}
     }

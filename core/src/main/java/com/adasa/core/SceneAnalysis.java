@@ -11,6 +11,13 @@ public final class SceneAnalysis {
         double difference=Math.abs(sa-sb)*8.0/first.length;
         return difference<12&&b.sharpness()>Math.max(a.sharpness()*1.35,a.sharpness()+4);
     }
+    /** Highlight warning from sampled display pixels, not sensor clipping proof. */
+    public static int[] zebra(int[] pixels,int w,int h){
+        if(w<=0||h<=0||(long)w*h!=pixels.length)throw new IllegalArgumentException("dimensions");
+        int[] out=new int[pixels.length];for(int y=0;y<h;y++)for(int x=0;x<w;x++){
+            int p=pixels[y*w+x];if(FastTone.luma(p)>=245&&((x+y)%8)<4)out[y*w+x]=0xbfffbd42;
+        }return out;
+    }
     public static Result analyze(int[] pixels,int w,int h,boolean edges){
         if(w<3||h<3||w*h!=pixels.length)throw new IllegalArgumentException("dimensions");
         int[] hist=new int[32],peak=edges?new int[pixels.length]:null;
