@@ -28,9 +28,15 @@ public final class CoreChecks {
         check(CaptureTiming.focusReady(true,true,200),"AF lock advances capture");
         check(CaptureTiming.focusReady(false,false,0),"fixed or unknown AF fallback");
         check(CaptureTiming.focusReady(true,false,650),"AF timeout is bounded");
-        check(CaptureTiming.needsPrecapture(true,true,true),"flash still meters");
-        check(!CaptureTiming.needsPrecapture(false,true,true),"converged AE avoids delay");
-        check(CaptureTiming.needsPrecapture(false,true,false),"unconverged AE meters");
+        check(CaptureTiming.needsPrecapture(true),"flash still meters");
+        check(!CaptureTiming.needsPrecapture(false),"converged AE avoids delay");
+        check(!CaptureTiming.normalExposureReady(true,false,100),"quality allows brief continuous AE convergence");
+        check(CaptureTiming.normalExposureReady(true,true,0),"converged AE immediate");
+        check(CaptureTiming.normalExposureReady(true,false,200),"continuous AE wait bounded");
+        check(CaptureTiming.normalExposureReady(false,false,0),"missing AE metadata fallback");
+        check(CaptureTiming.meterTimeout(true,true)==300,"speed mode metering deadline");
+        check(CaptureTiming.meterTimeout(false,true)==850,"quality mode metering deadline");
+        check(CaptureTiming.meterTimeout(true,false)==1600,"flash keeps full deadline");
         check(!CaptureTiming.exposureReady(true,false,false,200),"wait for precapture");
         check(!CaptureTiming.exposureReady(true,true,true,300),"wait until precapture ends");
         check(CaptureTiming.exposureReady(true,true,false,400),"precapture completed");
@@ -52,10 +58,14 @@ public final class CoreChecks {
         check(!ColorFusion.align(ra,rb,32,32,2).accepted(),"mismatched frame rejected");
         check(ColorFusion.mergePixel(0xff404040,0xff464646)==0xff424242,"consistent frame fusion");
         check(ColorFusion.mergePixel(0xff404040,0xffeeeeee)==0xff404040,"motion rejection");
-        check(CaptureTiming.fastPath(true,true,true,true),"fresh converged capture avoids redundant metering");
-        check(!CaptureTiming.fastPath(false,true,true,true),"stale meter triggers new measurement");
-        check(!CaptureTiming.fastPath(true,true,true,false),"flash preserves metering");
-        check(!CaptureTiming.fastPath(true,false,true,true),"unfocused scene preserves AF");
+        check(CaptureTiming.fastPath(true,true,true,true,false),"fresh converged capture avoids redundant metering");
+        check(!CaptureTiming.fastPath(false,true,true,true,false),"stale meter triggers new measurement");
+        check(!CaptureTiming.fastPath(true,true,true,false,false),"flash preserves metering");
+        check(!CaptureTiming.fastPath(true,false,true,true,false),"unfocused scene preserves AF");
+        check(CaptureTiming.fastPath(true,false,true,true,true),"speed can use continuous AF");
+        check(!CaptureTiming.fastPath(false,false,true,true,true),"speed rejects stale metering");
+        check(!CaptureTiming.fastPath(true,false,false,true,true),"speed rejects unstable AE");
+        check(!CaptureTiming.fastPath(true,false,true,false,true),"speed preserves flash");
         System.out.println("Passed "+checks+" checks");
     }
 }
