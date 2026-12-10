@@ -4,6 +4,13 @@ package com.adasa.core;
 public final class SceneAnalysis {
     private SceneAnalysis(){}
     public record Result(int[] histogram, int[] peaking, double sharpness){}
+    /** Pick a clearer frame only where brightness is comparable and edge contrast is substantially higher. */
+    public static boolean preferSecond(int[] first,int[] second,int w,int h){
+        Result a=analyze(first,w,h,false),b=analyze(second,w,h,false);
+        long sa=0,sb=0;for(int i=0;i<32;i++){sa+=(long)i*a.histogram()[i];sb+=(long)i*b.histogram()[i];}
+        double difference=Math.abs(sa-sb)*8.0/first.length;
+        return difference<12&&b.sharpness()>Math.max(a.sharpness()*1.35,a.sharpness()+4);
+    }
     public static Result analyze(int[] pixels,int w,int h,boolean edges){
         if(w<3||h<3||w*h!=pixels.length)throw new IllegalArgumentException("dimensions");
         int[] hist=new int[32],peak=edges?new int[pixels.length]:null;

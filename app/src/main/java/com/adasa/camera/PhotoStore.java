@@ -9,6 +9,7 @@ import android.provider.MediaStore;
 import com.adasa.core.FastTone;
 import com.adasa.core.ImageProfile;
 import com.adasa.core.HdrFusion;
+import com.adasa.core.SceneAnalysis;
 import com.adasa.core.ColorFusion;
 import java.util.function.Consumer;
 import java.io.*;
@@ -52,7 +53,7 @@ final class PhotoStore {
             bitmap=BitmapFactory.decodeByteArray(jpeg,0,jpeg.length,opts);
             if(bitmap==null)return new Result(original,null,"حُفظ الأصل؛ تعذر التحسين");
             int w=bitmap.getWidth(),h=bitmap.getHeight();
-            int dx=0,dy=0;boolean fused=false;HdrFusion hdr=hdrRatio>=1.4&&hdrRatio<=8?new HdrFusion(hdrRatio):null;
+            int dx=0,dy=0;boolean fused=false,selectedSecond=false;byte[] metadataSource=jpeg;HdrFusion hdr=hdrRatio>=1.4&&hdrRatio<=8?new HdrFusion(hdrRatio):null;
             if(canFuse){
                 try{
                     extra=BitmapFactory.decodeByteArray(second,0,second.length,opts);
@@ -77,11 +78,12 @@ final class PhotoStore {
                             }
                             fused=best<=12;
                         }
+                        if(!fused&&hdr==null&&SceneAnalysis.preferSecond(a,b,aw,ah)){Bitmap previous=bitmap;bitmap=extra;extra=previous;selectedSecond=true;metadataSource=second;}
                     }
                 }catch(Exception|OutOfMemoryError ignored){fused=false;}
                 if(!fused&&extra!=null){extra.recycle();extra=null;}
             }
-            if((!enhance||!tone.active())&&!fused&&profile==ImageProfile.NONE)return new Result(original,null,"حُفظ الأصل؛ لم يتطابق الإطار الإضافي");
+            if((!enhance||!tone.active())&&!fused&&!selectedSecond&&profile==ImageProfile.NONE)return new Result(original,null,"حُفظ الأصل؛ لم يتطابق الإطار الإضافي");
             // Bulk strip IO and integer LUT replace per-pixel Bitmap.getPixel/double operations.
             long changedFusion=0;
             final int strip=24;int[] pixels=new int[w*strip],other=fused?new int[w*strip]:null;
@@ -111,11 +113,11 @@ final class PhotoStore {
             if(extra!=null){extra.recycle();extra=null;}
             if(fused&&changedFusion==0){fused=false;if((!enhance||!tone.active())&&profile==ImageProfile.NONE)return new Result(original,null,"حُفظ الأصل؛ لا يوجد تحسين مؤكد");}
             // Encode straight into a pending MediaStore item; avoid a second full JPEG copy.
-            Uri improved=writeEnhanced(c,name+".jpg",bitmap,jpeg);
+            Uri improved=writeEnhanced(c,name+".jpg",bitmap,metadataSource);
             if(!keepOriginal){
                 try{if(c.getContentResolver().delete(original,null,null)==1)return new Result(improved,null,"حُفظت الصورة النهائية");}catch(Exception ignored){}
             }
-            return new Result(original,improved,fused?(hdr!=null?"حُفظت نتيجة HDR التجريبية والأصل":"حُفظت نتيجة الدمج والأصل"):"حُفظ الأصل والنسخة المحسّنة");
+            return new Result(original,improved,fused?(hdr!=null?"حُفظت نتيجة HDR التجريبية والأصل":"حُفظت نتيجة الدمج والأصل"):(selectedSecond?"حُفظ الأصل واللقطة الأوضح":"حُفظ الأصل والنسخة المحسّنة"));
         }catch(Exception|OutOfMemoryError e){return new Result(original,null,"حُفظ الأصل؛ تعذر التحسين");}
         finally{if(bitmap!=null)bitmap.recycle();if(extra!=null)extra.recycle();}
     }
@@ -153,6 +155,14 @@ final class PhotoStore {
         catch(OutOfMemoryError e){try{r.delete(uri,null,null);}catch(Exception ignored){}throw e;}
     }
     interface Writer{void write(OutputStream stream)throws IOException;}
+    private static boolean removeGpsIfPresent(ContentResolver resolver,Uri uri){
+        String[] tags={"GPSVersionID","GPSLatitudeRef","GPSLatitude","GPSLongitudeRef","GPSLongitude","GPSAltitudeRef","GPSAltitude","GPSTimeStamp","GPSSatellites","GPSStatus","GPSMeasureMode","GPSDOP","GPSSpeedRef","GPSSpeed","GPSTrackRef","GPSTrack","GPSImgDirectionRef","GPSImgDirection","GPSMapDatum","GPSDestLatitudeRef","GPSDestLatitude","GPSDestLongitudeRef","GPSDestLongitude","GPSDestBearingRef","GPSDestBearing","GPSDestDistanceRef","GPSDestDistance","GPSProcessingMethod","GPSAreaInformation","GPSDateStamp","GPSDifferential","GPSHPositioningError"};
+        try(android.os.ParcelFileDescriptor fd=resolver.openFileDescriptor(uri,"rw")){
+            if(fd==null)return false;ExifInterface exif=new ExifInterface(fd.getFileDescriptor());boolean changed=false;
+            for(String tag:tags)if(exif.getAttribute(tag)!=null){exif.setAttribute(tag,null);changed=true;}
+            if(changed)exif.saveAttributes();return true;
+        }catch(Exception|OutOfMemoryError e){android.util.Log.w("Adasa","Original image retained; location metadata could not be verified");return false;}
+    }
     private static Uri write(Context c,String name,Writer action)throws IOException{return writeMedia(c,name,"image/jpeg",action);}
     static Uri writeMedia(Context c,String name,String mime,Writer action)throws IOException{
         ContentResolver r=c.getContentResolver();ContentValues v=new ContentValues();
@@ -163,6 +173,10 @@ final class PhotoStore {
         if(uri==null)throw new IOException("insert");
         try{
             try(OutputStream out=r.openOutputStream(uri)){if(out==null)throw new IOException("stream");action.write(out);}
+            if("image/jpeg".equals(mime)&&!removeGpsIfPresent(r,uri)){
+                // Restore original encoded bytes if EXIF transformation failed; never publish partial metadata edits.
+                try(OutputStream out=r.openOutputStream(uri,"wt")){if(out==null)throw new IOException("restore original");action.write(out);}
+            }
             ContentValues done=new ContentValues();done.put(MediaStore.Images.Media.IS_PENDING,0);
             if(r.update(uri,done,null,null)!=1)throw new IOException("publish");
             return uri;

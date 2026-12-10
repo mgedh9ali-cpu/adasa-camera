@@ -4,6 +4,7 @@ import android.Manifest;
 import com.adasa.core.CaptureTiming;
 import com.adasa.core.ImageProfile;
 import com.adasa.core.SceneAnalysis;
+import com.adasa.core.LatencyStats;
 import android.app.*;
 import android.content.*;
 import android.content.pm.PackageManager;
@@ -62,6 +63,8 @@ public final class MainActivity extends Activity {
     private long frameWindow;
     private int frameCount;
     private volatile double previewFps;
+    private final LatencyStats previewTimes=new LatencyStats(60),captureTimes=new LatencyStats(100),saveTimes=new LatencyStats(100);
+    private volatile long lastQueueMs,lastProcessingMs;
     private long latestFrameNumber=-1;
     private CaptureRequest latestMeterRequest;
     private CaptureRequest currentPreviewRequest;
@@ -259,7 +262,7 @@ public final class MainActivity extends Activity {
             public void onSurfaceTextureUpdated(SurfaceTexture t){
                 if(!ready)return;
                 long now=SystemClock.elapsedRealtime();
-                if(!firstPreview){firstPreview=true;openMs=now-openStart;frameWindow=now;frameCount=0;}
+                if(!firstPreview){firstPreview=true;openMs=now-openStart;previewTimes.add(openMs);frameWindow=now;frameCount=0;}
                 if(++frameCount>1&&now-frameWindow>=1000){previewFps=1000.0*(frameCount-1)/(now-frameWindow);frameWindow=now;frameCount=1;}
                 if((histogramEnabled||peakingEnabled)&&!busy.get()&&now-analysisAt>=650)analyzePreview(now);
             }
@@ -696,13 +699,14 @@ public final class MainActivity extends Activity {
         RawCapture.Frame frame=rawFrame;TotalCaptureResult result=rawResult;CameraCharacteristics info=characteristics;int rotation=shotOrientation;
         rawFrame=null;rawResult=null;awaitingImage=false;capturePending=false;
         if(needsMeterReset||tapActive){resetTapRegions();resetMetering();}
-        long captured=SystemClock.elapsedRealtime();lastCaptureMs=captured-shotStart;
+        long captured=SystemClock.elapsedRealtime();lastCaptureMs=captured-shotStart;captureTimes.add(lastCaptureMs);
         lastMeterMs=shotSubmitted-shotStart;lastJpegMs=captured-shotSubmitted;lastShutterMs=shotStartedCallback>0?shotStartedCallback-shotStart:-1;
         captureSlot=false;busy.set(false);message("جارٍ حفظ DNG");
         try{processor.execute(()->{
+            long processingStart=SystemClock.elapsedRealtime();lastQueueMs=processingStart-captured;
             String state;try{RawCapture.save(getApplicationContext(),info,result,frame,rotation);state="تم حفظ RAW/DNG في المعرض";}
             catch(Exception|OutOfMemoryError e){state="تعذر حفظ DNG";}
-            finally{lastSaveMs=SystemClock.elapsedRealtime()-captured;pendingSaves.decrementAndGet();}
+            finally{long finished=SystemClock.elapsedRealtime();lastSaveMs=finished-captured;lastProcessingMs=finished-processingStart;saveTimes.add(lastSaveMs);pendingSaves.decrementAndGet();}
             message(state);
         });}catch(RejectedExecutionException e){pendingSaves.decrementAndGet();message("تعذر بدء الحفظ");}
     }
@@ -732,13 +736,14 @@ public final class MainActivity extends Activity {
         long captured=SystemClock.elapsedRealtime();
         awaitingImage=false;capturePending=false;firstFrame=null;hdrSecond=null;hdrExposures.clear();boolean tapRegion=tapActive;if(needsMeterReset||tapRegion){resetTapRegions();resetMetering();}
         boolean useEnhancer=shotEnhance;ImageProfile useProfile=shotProfile;boolean preserve=shotKeepOriginal;double hdrRatio=shotHdrRatio;long started=shotStart;
-        lastCaptureMs=captured-started;
+        lastCaptureMs=captured-started;captureTimes.add(lastCaptureMs);
         lastMeterMs=shotSubmitted>0?shotSubmitted-started:0;
         lastShutterMs=shotStartedCallback>0?shotStartedCallback-started:-1;
         lastJpegMs=shotSubmitted>0?captured-shotSubmitted:0;
         // Transfer reservation to the save worker. Shutter is free as soon as the JPEG is copied.
         captureSlot=false;busy.set(false);message("جارٍ الحفظ في الخلفية");
         try{processor.execute(()->{
+            long processingStart=SystemClock.elapsedRealtime();lastQueueMs=processingStart-captured;
             String result;
             try{
                 PhotoStore.Result saved=PhotoStore.save(getApplicationContext(),bytes,second,useEnhancer,useProfile,preserve,hdrRatio,u->{remember(u,u);});
@@ -746,7 +751,7 @@ public final class MainActivity extends Activity {
                 remember(saved.original(),finalUri);
                 result=saved.status();
             }catch(Exception|OutOfMemoryError e){result="تعذر حفظ الصورة؛ تحقق من المساحة";}
-            finally{lastSaveMs=SystemClock.elapsedRealtime()-captured;pendingSaves.decrementAndGet();}
+            finally{long finished=SystemClock.elapsedRealtime();lastSaveMs=finished-captured;lastProcessingMs=finished-processingStart;saveTimes.add(lastSaveMs);pendingSaves.decrementAndGet();}
             String finalResult=result;runOnUiThread(()->{if(!isDestroyed()){if(!busy.get())status.setText(finalResult);updateControls();}});
         });}catch(RejectedExecutionException e){pendingSaves.decrementAndGet();message("تعذر بدء الحفظ");}
     }
@@ -935,7 +940,7 @@ public final class MainActivity extends Activity {
         }).setNeutralButton("التقاط صوتي",(d,w)->voiceCapture()).setNegativeButton("إلغاء",null).show();
     }
     private void showLab(){thumbnails.execute(()->{try{
-        String report="FPS المعاينة: "+String.format(Locale.ROOT,"%.1f",previewFps)+"\nالدقة الفعلية: "+jpegSize+"\nوضع الأداء: "+(fastResolution?"سريع":"جودة")+"\nزمن أول معاينة: "+openMs+" ms\nفتح الجهاز (من بدء الفتح): "+deviceOpenMs+" ms\nتهيئة الجلسة (من بدء الفتح): "+sessionMs+" ms\nزمن آخر التقاط (الضغط إلى JPEG): "+lastCaptureMs+" ms\nالضغط إلى إرسال الطلب: "+lastMeterMs+" ms\nالضغط إلى إشعار بدء الالتقاط: "+(lastShutterMs<0?"غير متاح":lastShutterMs+" ms")+"\nإرسال الطلب إلى استلام JPEG: "+lastJpegMs+" ms\nزمن آخر حفظ ومعالجة (يشمل انتظار الطابور): "+lastSaveMs+" ms\n\n"+CameraLab.describe(this);runOnUiThread(()->{if(isDestroyed())return;TextView t=label(report,13,FG);t.setTextIsSelectable(true);t.setPadding(dp(16),dp(12),dp(16),dp(12));ScrollView scroll=new ScrollView(this);scroll.addView(t);
+        String report="عيّنات جلسة الاستخدام (متنوعة الأوضاع):\nمعاينة: "+previewTimes.summary()+"\nالتقاط: "+captureTimes.summary()+"\nحفظ: "+saveTimes.summary()+"\nانتظار طابور آخر حفظ: "+lastQueueMs+" ms\nعمل المعالجة والحفظ: "+lastProcessingMs+" ms\nFPS المعاينة: "+String.format(Locale.ROOT,"%.1f",previewFps)+"\nالدقة الفعلية: "+jpegSize+"\nوضع الأداء: "+(fastResolution?"سريع":"جودة")+"\nزمن أول معاينة: "+openMs+" ms\nفتح الجهاز (من بدء الفتح): "+deviceOpenMs+" ms\nتهيئة الجلسة (من بدء الفتح): "+sessionMs+" ms\nزمن آخر التقاط (الضغط إلى JPEG/DNG): "+lastCaptureMs+" ms\nالضغط إلى إرسال الطلب: "+lastMeterMs+" ms\nالضغط إلى إشعار بدء الالتقاط: "+(lastShutterMs<0?"غير متاح":lastShutterMs+" ms")+"\nإرسال الطلب إلى استلام الإطار: "+lastJpegMs+" ms\nزمن آخر حفظ ومعالجة (يشمل انتظار الطابور): "+lastSaveMs+" ms\nحالة الحرارة: "+getSystemService(PowerManager.class).getCurrentThermalStatus()+"\nذاكرة Java المستخدمة MB: "+(Runtime.getRuntime().totalMemory()-Runtime.getRuntime().freeMemory())/1048576+"\n\n"+CameraLab.describe(this);runOnUiThread(()->{if(isDestroyed())return;TextView t=label(report,13,FG);t.setTextIsSelectable(true);t.setPadding(dp(16),dp(12),dp(16),dp(12));ScrollView scroll=new ScrollView(this);scroll.addView(t);
         new AlertDialog.Builder(this).setTitle("مختبر الكاميرا").setView(scroll).setPositiveButton("إغلاق",null).setNeutralButton("نسخ التقرير",(d,w)->{android.content.ClipboardManager c=getSystemService(android.content.ClipboardManager.class);c.setPrimaryClip(ClipData.newPlainText("Adasa camera report",report));}).show();});
     }catch(Exception e){message("تعذر قراءة قدرات الكاميرا");}});}
     private void openLast(){

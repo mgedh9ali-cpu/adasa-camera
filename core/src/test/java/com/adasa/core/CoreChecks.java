@@ -85,6 +85,14 @@ public final class CoreChecks {
         check(stats.histogram()[16]==16&&stats.sharpness()==0,"flat luminance histogram");
         check(java.util.Arrays.stream(stats.peaking()).allMatch(n->n==0),"no edges in flat image");
         flat[5]=0xffffffff;check(SceneAnalysis.analyze(flat,4,4,true).sharpness()>0,"local edge analysis");
+        LatencyStats timings=new LatencyStats(3);
+        check(timings.summary().count()==0,"no timing without samples");
+        timings.add(100);timings.add(40);timings.add(80);timings.add(60);
+        var summary=timings.summary();check(summary.count()==3&&summary.p50()==60&&summary.p95()==80&&summary.max()==80,"bounded rolling percentiles");
+        int[] soft=new int[64],sharp=new int[64];java.util.Arrays.fill(soft,0xff808080);
+        for(int i=0;i<64;i++){int v=(i%8<4)?65:191;sharp[i]=0xff000000|(v<<16)|(v<<8)|v;}
+        check(SceneAnalysis.preferSecond(soft,sharp,8,8),"clearer comparable second frame");
+        check(!SceneAnalysis.preferSecond(sharp,soft,8,8),"blurred second frame rejected");
         System.out.println("Passed "+checks+" checks");
     }
 }
