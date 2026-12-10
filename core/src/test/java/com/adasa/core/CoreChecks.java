@@ -185,31 +185,47 @@ public final class CoreChecks {
         check(profileTimings.summary().count()==0,"empty performance samples");
         for(int i=1;i<=110;i++)profileTimings.add(i);
         check(profileTimings.summary().count()==100&&profileTimings.summary().p50()==60&&profileTimings.summary().p95()==105&&profileTimings.summary().max()==110,"bounded p50/p95 performance samples");
-        // A self-contained color chart: exact endpoints, monotonic neutrals and bounded
-        // interpolation vs the analytic profile from which the shared preview atlas is built.
+        // Original 17³ table, five looks, fixed atlas orientation and interpolation parity.
         int[] chart={0xff000000,0xffffffff,0xff808080,0xff734c39,0xffc28f70,0xff627a9d,0xff576c43,0xffd7c6a9,0xff2671b2,0xffb83529};
         for(ImageProfile profile:ImageProfile.values()){
-            ColorLut lut=ColorLut.forProfile(profile);int worst=0;
+            ColorLut lut=ColorLut.forProfile(profile);
+            check(lut.atlasPixels().length==17*17*17,"shared atlas size "+profile);
             for(int pixel:chart){
-                int actual=lut.apply(pixel,100),expected=profile.transform(pixel);
-                for(int sh=0;sh<=16;sh+=8)worst=Math.max(worst,Math.abs((actual>>>sh&255)-(expected>>>sh&255)));
-                check(lut.apply(pixel,0)==pixel,"LUT off "+profile+" "+Integer.toHexString(pixel));
+                check(lut.apply(pixel,0)==pixel,"LUT off "+profile);
+                check(lut.apply(pixel,70)==PhotoPipeline.mix(pixel,lut.apply(pixel,100),70),"strength mix "+profile);
             }
-            check(worst<=6,"synthetic color chart LUT "+profile+" max="+worst);
-            check(lut.atlasPixels().length==33*33*33,"shared atlas size "+profile);
+            int[] atlas=lut.atlasPixels();java.util.Random random=new java.util.Random(0xAD45A);
+            for(int i=0;i<256;i++){
+                int pixel=0xff000000|random.nextInt(1<<24),actual=lut.apply(pixel,70);
+                int[] base=new int[3];double[] frac=new double[3];
+                for(int ch=0;ch<3;ch++){double v=(pixel>>>(16-8*ch)&255)*16/255.0;base[ch]=Math.min(15,(int)v);frac[ch]=v-base[ch];}
+                for(int ch=0;ch<3;ch++){
+                    double expected=0;
+                    for(int r=0;r<=1;r++)for(int g=0;g<=1;g++)for(int blue=0;blue<=1;blue++){
+                        int idx=(base[1]+g)*289+(base[2]+blue)*17+base[0]+r;
+                        expected+=(atlas[idx]>>>(16-8*ch)&255)*(r==1?frac[0]:1-frac[0])*(g==1?frac[1]:1-frac[1])*(blue==1?frac[2]:1-frac[2]);
+                    }
+                    expected=.7*expected+.3*(pixel>>>(16-8*ch)&255);
+                    check(Math.abs((actual>>>(16-8*ch)&255)-expected)<=2,"trilinear parity "+profile);
+                }
+            }
         }
-        int[] goldenInput={0xff734c39,0xffc28f70,0xff627a9d,0xff576c43,0xff808080};
-        int[][] golden={{0xff764c36,0xffc58f6d,0xff657a9a,0xff5a6c40,0xff83807d},
-            {0xff704c3c,0xffbf8f73,0xff5f7aa0,0xff546c46,0xff7d8083},
-            {0xff774b36,0xffc68e6d,0xff607aa1,0xff566d40,0xff808080},
-            {0xff554944,0xffa89990,0xff707782,0xff5c6256,0xff818181}};
-        ImageProfile[] goldenProfiles={ImageProfile.WARM,ImageProfile.COOL,ImageProfile.VIVID,ImageProfile.DOCUMENT};
-        for(int p=0;p<goldenProfiles.length;p++){
-            int[] actual=new int[goldenInput.length];for(int j=0;j<actual.length;j++)actual[j]=ColorLut.forProfile(goldenProfiles[p]).apply(goldenInput[j],70);
-            check(java.util.Arrays.equals(actual,golden[p]),"fixed golden color chart "+goldenProfiles[p]);
-        }
-        int[] atlas=ColorLut.forProfile(ImageProfile.WARM).atlasPixels();
-        check(atlas[32]==ImageProfile.WARM.transform(0xffff0000)&&atlas[32*33]==ImageProfile.WARM.transform(0xff0000ff)&&atlas[32*33*33]==ImageProfile.WARM.transform(0xff00ff00),"LUT axis order matches GPU atlas");
+        check(ColorLut.forProfile(ImageProfile.SOFT).apply(0xff000000,100)==0xff000000,"soft black endpoint");
+        check(ColorLut.forProfile(ImageProfile.SOFT).apply(0xffffffff,100)==0xffffffff,"soft white endpoint");
+        check(ColorLut.forProfile(ImageProfile.FILM).apply(0xff000000,100)==0xff0c0c0c,"film lifted black");
+        check(ColorLut.forProfile(ImageProfile.FILM).apply(0xffffffff,100)==0xfff2f2f2,"film highlight rolloff");
+        int warm=ColorLut.forProfile(ImageProfile.WARM).apply(0xff808080,100);
+        int cool=ColorLut.forProfile(ImageProfile.COOL).apply(0xff808080,100);
+        check((warm>>>16&255)>140&&(warm&255)<120,"strong warm midtone");
+        check((cool>>>16&255)<120&&(cool&255)>135,"strong cool midtone");
+        check(!MultiFrameAverage.agrees(0xff808080,0xffa0a0a0),"moving pixel rejected");
+        check(MultiFrameAverage.agrees(0xff808080,0xff858585),"small noise accepted");
+        check(MultiFrameAverage.average(0xff808080,new int[]{0xff808080,0xff808080,0xff808080},3)==0xff808080,"identical frames preserved");
+        check(MultiFrameAverage.average(0xff646464,new int[]{0xff686868,0xff6c6c6c,0xff707070},3)==0xff6a6a6a,"four-frame average");
+        check(MultiFrameAverage.average(0xff123456,new int[3],0)==0xff123456,"reference only");
+        check(ProcessingBudget.allows(12_000_000,400*mib,512*mib,4),"four frames with headroom");
+        check(!ProcessingBudget.allows(12_000_000,160*mib,256*mib,4),"four frame memory gate");
+        check(!ProcessingBudget.allows(12_000_000,400*mib,512*mib,5),"five frames prohibited");
         int[] zebras=SceneAnalysis.zebra(new int[]{0xffffffff,0xff808080,0xff000000,0xffffffff},2,2);
         check(zebras[0]!=0&&zebras[1]==0&&zebras[2]==0,"zebra only bright sampled pixels");
         check(VideoLimits.avcBitrate(1920,1080,30,2)==16_000_000&&VideoLimits.avcBitrate(1920,1080,30,0)==16_000_000,"fixed target independent of old compression tier");

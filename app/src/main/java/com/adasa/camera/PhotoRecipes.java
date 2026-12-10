@@ -17,7 +17,7 @@ final class PhotoRecipes {
             JSONArray old;try{old=new JSONArray(p.getString("records","[]"));}catch(Exception e){old=new JSONArray();}
             JSONObject recipe=new JSONObject().put("original",original.toString()).put("edited",edited.toString())
                 .put("profile",profile.name()).put("intensity",intensity).put("enhance",enhance).put("sharpen",sharp).put("hdrRatio",hdrRatio)
-                .put("lut","adasa-srgb-33-v1");
+                .put("lut","adasa-srgb-17-v2");
             JSONArray records=new JSONArray();
             for(int i=Math.max(0,old.length()-49);i<old.length();i++)records.put(old.get(i));
             records.put(recipe);p.edit().putString("records",records.toString()).apply();

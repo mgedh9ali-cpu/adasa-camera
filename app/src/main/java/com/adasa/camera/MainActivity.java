@@ -36,7 +36,7 @@ public final class MainActivity extends Activity {
     private FrameLayout previewLayer;
     private ImageProfile renderedProfile;
     private int renderedStrength=-1;
-    private boolean renderedLut,previewLutEnabled=false;
+    private boolean renderedLut,previewLutEnabled=true;
     private volatile boolean accurateLutPreview=false;
     private boolean sunMode=false;
     private volatile boolean shutterSoundEnabled=false;
@@ -49,11 +49,11 @@ public final class MainActivity extends Activity {
     private TextView status, shutter, smart, flip, zoom, library, flash, exposureLabel, night, meter, gridButton;
     private LinearLayout light;
     private TextView filterButton, zoomMinus, zoomPlus, timerButton, proButton;
-    private volatile ImageProfile profile=ImageProfile.NONE;
+    private volatile ImageProfile profile=ImageProfile.SOFT;
     private volatile boolean keepOriginal=true, haptics=true, manual=false, manualSupported=false;
     private volatile CaptureTiming.Mode captureMode=CaptureTiming.Mode.BALANCED;
     private CaptureTiming.Mode shotMode=CaptureTiming.Mode.BALANCED;
-    private volatile int filterStrength=100,sharpening=1;
+    private volatile int filterStrength=70,sharpening=1;
     private int shotStrength,shotSharpening;
     private TextView lockButton;
     private LinearLayout topBar;
@@ -62,6 +62,10 @@ public final class MainActivity extends Activity {
     private volatile String lastCaptureDetails="—";
     private byte[] thirdCandidate;
     private int nightFrames=2;
+    private volatile int smartFrames=4;
+    private boolean shotSmartRequested,shotSmartBurst;
+    private String smartFallback="";
+    private final Map<Long,byte[]> smartJpegs=new LinkedHashMap<>();
     private final Map<Long,CaptureMetadata> frameMetadata=new HashMap<>();
     private long firstTimestamp;
     private ImageProfile shotProfile=ImageProfile.NONE;
@@ -110,7 +114,11 @@ public final class MainActivity extends Activity {
     private boolean tapActive=false;
     private volatile float zoomMax=1;
     private Rect cropRegion;
-    private ImageView thumbnail;
+    private ImageView thumbnail,filterSample;
+    private LinearLayout filterSamplePanel;
+    private long filterSampleAt;
+    private final AtomicBoolean sampleBusy=new AtomicBoolean();
+    private int filterPreviewGeneration;
     private SeekBar exposure;
     private TextView normalMode;
     private View galleryControl;
@@ -209,14 +217,17 @@ public final class MainActivity extends Activity {
         videoMinutes=Math.max(1,Math.min(20,settings.getInt("videoMinutes",5)));
         haptics=settings.getBoolean("haptics",true);
         try{captureMode=CaptureTiming.Mode.valueOf(settings.getString("captureMode",settings.contains("captureSpeed")?(settings.getBoolean("captureSpeed",false)?"FAST":"QUALITY"):"BALANCED"));}catch(IllegalArgumentException ignored){}
+        smartFrames=settings.getInt("smartFrames",4)==1?1:4;
         filterStrength=Math.max(0,Math.min(100,settings.getInt("filterStrength",70)));
-        previewLutEnabled=settings.getBoolean("previewLutEnabled",false);sunMode=settings.getBoolean("sunMode",false);shutterSoundEnabled=settings.getBoolean("shutterSound",false);videoQuality=Math.max(0,Math.min(1,settings.getInt("videoQuality",1)));zebraEnabled=settings.getBoolean("zebra",false);levelEnabled=settings.getBoolean("levelEnabled",false);reduceMotion=settings.getBoolean("reduceMotion",false);
-        sharpening=Math.max(0,Math.min(3,settings.getInt("sharpeningChoice",settings.getInt("sharpening",1)==0?0:1)));
+        previewLutEnabled=settings.getBoolean("previewLutEnabled",true);sunMode=settings.getBoolean("sunMode",false);shutterSoundEnabled=settings.getBoolean("shutterSound",false);videoQuality=Math.max(0,Math.min(1,settings.getInt("videoQuality",1)));zebraEnabled=settings.getBoolean("zebra",false);levelEnabled=settings.getBoolean("levelEnabled",false);reduceMotion=settings.getBoolean("reduceMotion",false);
+        sharpening=Math.max(0,Math.min(2,settings.getInt("sharpeningChoice",settings.getInt("sharpening",1)==0?0:1)));
         whiteBalance=settings.getInt("whiteBalance",CaptureRequest.CONTROL_AWB_MODE_AUTO);
         lastCaptureDetails=settings.getString("lastCaptureDetails","—");
         shutterDp=settings.getInt("shutterDp",68);
         timerSeconds=settings.getInt("timerSeconds",0);
-        try{profile=ImageProfile.valueOf(settings.getString("profile","NONE"));}catch(IllegalArgumentException ignored){}
+        try{profile=ImageProfile.valueOf(settings.getString("profile","SOFT"));}catch(IllegalArgumentException ignored){}
+        if(profile==ImageProfile.NATURAL||profile==ImageProfile.VIVID)profile=ImageProfile.SOFT;
+        if(profile==ImageProfile.DETAIL||profile==ImageProfile.MONO)profile=ImageProfile.NONE;
         getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);
         root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setBackgroundColor(BG);
         root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
@@ -230,6 +241,10 @@ public final class MainActivity extends Activity {
         preview=new TextureView(this);preview.setContentDescription("معاينة الكاميرا، المس موضع التركيز المطلوب؛ تفعيل زر الوصول يركز في المنتصف");
         preview.setOnClickListener(v->tapFocus(preview.getWidth()/2f,preview.getHeight()/2f));preview.setFocusable(true);
         previewLayer=new FrameLayout(this);previewLayer.addView(preview,new FrameLayout.LayoutParams(-1,-1));stage.addView(previewLayer,new FrameLayout.LayoutParams(-1,-1));
+        filterSamplePanel=new LinearLayout(this);filterSamplePanel.setOrientation(LinearLayout.VERTICAL);filterSamplePanel.setBackgroundColor(0xcc101416);
+        filterSample=new ImageView(this);filterSample.setScaleType(ImageView.ScaleType.FIT_CENTER);filterSamplePanel.addView(filterSample,new LinearLayout.LayoutParams(dp(96),dp(72)));
+        filterSamplePanel.addView(label("عينة الفلتر",12,FG));
+        FrameLayout.LayoutParams sampleLayout=new FrameLayout.LayoutParams(dp(104),-2,Gravity.BOTTOM|Gravity.LEFT);sampleLayout.setMargins(dp(8),0,0,dp(8));stage.addView(filterSamplePanel,sampleLayout);filterSamplePanel.setVisibility(View.GONE);
         levelGuide=new LevelGuide(this);levelGuide.setVisibility(View.GONE);stage.addView(levelGuide,new FrameLayout.LayoutParams(-1,-1));
         grid=new GridOverlay();stage.addView(grid,new FrameLayout.LayoutParams(-1,-1));grid.setVisibility(settings.getBoolean("grid",false)?View.VISIBLE:View.GONE);
         analysisOverlay=new AnalysisOverlay();stage.addView(analysisOverlay,new FrameLayout.LayoutParams(-1,-1));
@@ -337,6 +352,7 @@ public final class MainActivity extends Activity {
                 if(!firstPreview){firstPreview=true;openMs=now-openStart;previewTimes.add(openMs);measure(metricProfile()+"/open",openMs);frameWindow=now;frameCount=0;}
                 if(++frameCount>1&&now-frameWindow>=1000){previewFps=1000.0*(frameCount-1)/(now-frameWindow);frameWindow=now;frameCount=1;}
                 if((histogramEnabled||peakingEnabled||zebraEnabled)&&!busy.get()&&now-analysisAt>=650)analyzePreview(now);
+                if(filterSamplePanel.getVisibility()==View.VISIBLE&&!busy.get()&&now-filterSampleAt>=400)updateFilterSample(now);
             }
         });
         if(checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED&&!settings.getBoolean("cameraPermissionAsked",false))requestPermissions(new String[]{Manifest.permission.CAMERA},7);
@@ -386,7 +402,7 @@ public final class MainActivity extends Activity {
             clearVideoInfo();
         }
         if(session!=null){session.close();session=null;}if(device!=null){device.close();device=null;}if(reader!=null){reader.close();reader=null;}if(surface!=null){surface.release();surface=null;}
-        request=null;jpegSize=null;focusToken++;tapActive=false;meterLocked=false;latestAf=null;latestAe=null;latestMeter=0;latestExposureNs=0;latestIso=0;latestFrameNumber=-1;latestMeterRequest=null;currentPreviewRequest=null;if(capturePending&&firstFrame!=null)completeFrames(firstFrame,null);else if(capturePending){capturePending=false;awaitingImage=false;releaseCapture();}firstFrame=null;hdrSecond=null;thirdCandidate=null;frameMetadata.clear();hdrExposures.clear();rawFrame=null;rawResult=null;
+        request=null;jpegSize=null;focusToken++;tapActive=false;meterLocked=false;latestAf=null;latestAe=null;latestMeter=0;latestExposureNs=0;latestIso=0;latestFrameNumber=-1;latestMeterRequest=null;currentPreviewRequest=null;if(capturePending&&firstFrame!=null)completeFrames(firstFrame,null);else if(capturePending){capturePending=false;awaitingImage=false;releaseCapture();}firstFrame=null;hdrSecond=null;thirdCandidate=null;smartJpegs.clear();frameMetadata.clear();hdrExposures.clear();rawFrame=null;rawResult=null;
     }
     private static boolean usableSizes(Size[] sizes){
         return sizes!=null&&Arrays.stream(sizes).anyMatch(size->size!=null&&size.getWidth()>0&&size.getHeight()>0);
@@ -722,12 +738,14 @@ public final class MainActivity extends Activity {
         long pressed=SystemClock.elapsedRealtime();
         pendingSaves.incrementAndGet();captureSlot=true;
         updateControls();message("التقاط…");int token=generation;
-        shotEnhance=enhance;shotMetricProfile=metricMode();shotProfile=profile;shotKeepOriginal=true;shotStrength=filterStrength;shotSharpening=sharpening;shotLut=accurateLutPreview;CaptureTiming.Mode requestedMode=captureMode;boolean requestNight=nightEnabled;int degrees=deviceDegrees;
+        shotEnhance=enhance;shotMetricProfile=metricMode();shotProfile=profile;shotKeepOriginal=true;shotStrength=filterStrength;shotSharpening=sharpening;shotLut=true;CaptureTiming.Mode requestedMode=captureMode;boolean requestNight=nightEnabled;int degrees=deviceDegrees;
         if(haptics)shutter.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
         if(!cam.post(()->{
             try{
                 if(!valid(token)||session==null||device==null)throw new IllegalStateException();
                 long shot=++shotToken;capturePending=true;awaitingImage=false;shotPhase=0;sawPrecapture=false;
+                smartJpegs.clear();shotSmartBurst=false;smartFallback="";
+                shotSmartRequested=shotEnhance&&!requestNight&&!hdrMode&&!rawMode&&requestedMode!=CaptureTiming.Mode.FAST&&smartFrames==4;
                 shotStart=pressed;shotSubmitted=0;shotStartedCallback=0;firstFrame=null;thirdCandidate=null;frameMetadata.clear();firstTimestamp=0;hdrSecond=null;hdrExposures.clear();shotHdrRatio=0;rawFrame=null;rawResult=null;needsMeterReset=false;
                 shotNight=requestNight&&!rawMode&&!manual&&burstSupported&&hasNightMemory()&&flashMode==CaptureRequest.CONTROL_AE_MODE_ON&&getSystemService(PowerManager.class).getCurrentThermalStatus()<PowerManager.THERMAL_STATUS_SEVERE;
                 shotHdr=hdrMode&&manualSupported&&burstSupported&&timeRange!=null&&isoRange!=null&&hasNightMemory()&&latestExposureNs>0&&latestIso>0&&getSystemService(PowerManager.class).getCurrentThermalStatus()<PowerManager.THERMAL_STATUS_SEVERE;
@@ -838,6 +856,7 @@ public final class MainActivity extends Activity {
                     else {
                         Long actualTs=result.get(CaptureResult.SENSOR_TIMESTAMP);
                         if(actualTs!=null)frameMetadata.put(actualTs,CaptureMetadata.from(result));
+                        if(shotSmartBurst)finishSmartBurst();
                     }
                     if(!rawMode&&shotHdr){Long ts=result.get(CaptureResult.SENSOR_TIMESTAMP),exp=result.get(CaptureResult.SENSOR_EXPOSURE_TIME);Integer iso=result.get(CaptureResult.SENSOR_SENSITIVITY);
                         if(ts!=null&&exp!=null&&iso!=null&&exp>0&&iso>0){hdrExposures.put(ts,(double)exp*iso);finishHdr();}
@@ -866,14 +885,33 @@ public final class MainActivity extends Activity {
                     session.captureBurst(Arrays.asList(baseRequest,b.build()),callback,cam);
                     cam.postDelayed(()->{if(valid(token)&&shot==shotToken&&awaitingImage&&firstFrame!=null){ready=false;completeFrames(firstFrame,null);runOnUiThread(()->restart());}},3500);
                 }
+            }else if(shotSmartRequested&&smartBurstReady(afMode)){
+                long exposure=timeRange.clamp(Math.round(latestExposureNs*.8));
+                b.set(CaptureRequest.CONTROL_AE_LOCK,false);b.set(CaptureRequest.CONTROL_AE_MODE,CaptureRequest.CONTROL_AE_MODE_OFF);
+                b.set(CaptureRequest.SENSOR_SENSITIVITY,isoRange.clamp(latestIso));b.set(CaptureRequest.SENSOR_EXPOSURE_TIME,exposure);
+                Long maxFrame=characteristics.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION);
+                long duration=Math.max(exposure,33_333_333L);b.set(CaptureRequest.SENSOR_FRAME_DURATION,maxFrame==null?duration:Math.min(duration,maxFrame));
+                if(Boolean.TRUE.equals(characteristics.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE)))b.set(CaptureRequest.CONTROL_AWB_LOCK,true);
+                built=b.build();shotSmartBurst=true;session.captureBurst(Arrays.asList(built,built,built,built),callback,cam);
+                cam.postDelayed(()->{if(valid(token)&&shot==shotToken&&awaitingImage&&firstFrame!=null){ready=false;smartFallback="انتهت مهلة الإطارات";completeFrames(firstFrame,null);runOnUiThread(()->restart());}},3500);
             }else if(shotNight){
                 if(Boolean.TRUE.equals(characteristics.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE)))b.set(CaptureRequest.CONTROL_AE_LOCK,true);
                 if(Boolean.TRUE.equals(characteristics.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE)))b.set(CaptureRequest.CONTROL_AWB_LOCK,true);
                 if(CameraLab.has(characteristics.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES),CaptureRequest.NOISE_REDUCTION_MODE_FAST))b.set(CaptureRequest.NOISE_REDUCTION_MODE,CaptureRequest.NOISE_REDUCTION_MODE_FAST);
                 built=b.build();session.captureBurst(nightFrames==3?Arrays.asList(built,built,built):Arrays.asList(built,built),callback,cam);
                 cam.postDelayed(()->{if(valid(token)&&shot==shotToken&&awaitingImage&&firstFrame!=null){ready=false;completeFrames(firstFrame,null);runOnUiThread(()->restart());}},3000);
-            }else session.capture(built,callback,cam);
+            }else {if(shotSmartRequested)smartFallback="لم تتوفر الذاكرة أو ثبات AF/AE أو دعم التعريض الثابت";session.capture(built,callback,cam);}
         }catch(Exception e){ready=false;abortShot("تعذر التقاط الصورة");runOnUiThread(()->restart());}
+    }
+    private boolean smartBurstReady(Integer afMode){
+        boolean afStable=afMode==null||afMode==CaptureRequest.CONTROL_AF_MODE_OFF||latestAf!=null&&(latestAf==CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED||latestAf==CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED);
+        if(!afStable||!aeConverged(latestAe)||SystemClock.elapsedRealtime()-latestMeter>=250||manual||!manualSupported||!burstSupported||isoRange==null||timeRange==null||latestIso<=0||latestExposureNs<=0||flashMode!=CaptureRequest.CONTROL_AE_MODE_ON||pendingSaves.get()>1||jpegSize==null)return false;
+        long count=(long)jpegSize.getWidth()*jpegSize.getHeight();
+        return PhotoStore.thermalAllows(this)&&PhotoStore.hasBudget(this,count,4);
+    }
+    private void finishSmartBurst(){
+        if(!awaitingImage||smartJpegs.size()!=4||!frameMetadata.keySet().containsAll(smartJpegs.keySet()))return;
+        completeFrames(firstFrame,null);
     }
     private void resetMetering(){
         if(session==null||request==null)return;
@@ -888,7 +926,7 @@ public final class MainActivity extends Activity {
         if(captureSlot){captureSlot=false;pendingSaves.decrementAndGet();}
         busy.set(false);
     }
-    private void abortShot(String s){if(meterLocked)resetTapRegions();capturePending=false;awaitingImage=false;firstFrame=null;hdrSecond=null;thirdCandidate=null;frameMetadata.clear();hdrExposures.clear();rawFrame=null;rawResult=null;releaseCapture();resetMetering();message(s);}
+    private void abortShot(String s){shotSmartBurst=false;shotSmartRequested=false;if(meterLocked)resetTapRegions();capturePending=false;awaitingImage=false;firstFrame=null;hdrSecond=null;thirdCandidate=null;smartJpegs.clear();frameMetadata.clear();hdrExposures.clear();rawFrame=null;rawResult=null;releaseCapture();resetMetering();message(s);}
     private void receiveRaw(ImageReader reader,int token){
         try(Image image=reader.acquireNextImage()){
             if(image==null||!valid(token)||!awaitingImage||!rawMode)return;
@@ -928,6 +966,11 @@ public final class MainActivity extends Activity {
             if(image==null||!valid(token)||!awaitingImage)return;
             timestamp=image.getTimestamp();java.nio.ByteBuffer b=image.getPlanes()[0].getBuffer();bytes=new byte[b.remaining()];b.get(bytes);
         }catch(Exception|OutOfMemoryError e){if(valid(token)){if(firstFrame!=null){ready=false;completeFrames(firstFrame,null);runOnUiThread(()->restart());}else abortShot("تعذر قراءة الصورة");}return;}
+        if(shotSmartBurst){
+            if(firstFrame==null){firstFrame=bytes;firstTimestamp=timestamp;}
+            if(smartJpegs.size()<4)smartJpegs.put(timestamp,bytes);
+            message("التقاط "+smartJpegs.size()+" من 4…");finishSmartBurst();return;
+        }
         if(shotHdr){
             if(firstFrame==null){firstFrame=bytes;firstTimestamp=timestamp;hdrFirstTs=timestamp;message("التقاط تعريض ثانٍ…");}
             else if(hdrSecond==null){hdrSecond=bytes;hdrSecondTs=timestamp;}
@@ -949,6 +992,11 @@ public final class MainActivity extends Activity {
     private void completeFrames(byte[] bytes,byte[] second){
         long captured=SystemClock.elapsedRealtime();
         byte[] extraCandidate=thirdCandidate;thirdCandidate=null;
+        List<SmartBurstStore.Frame> burst=new ArrayList<>(4);
+        if(shotSmartBurst)for(var entry:smartJpegs.entrySet())burst.add(new SmartBurstStore.Frame(entry.getValue(),frameMetadata.get(entry.getKey())));
+        smartJpegs.clear();
+        final String fallback=shotSmartRequested?(burst.size()==4?"":smartFallback.isEmpty()?"لم تكتمل الإطارات":smartFallback):"";
+        shotSmartBurst=false;shotSmartRequested=false;
         CaptureMetadata actual=frameMetadata.get(firstTimestamp);
         boolean burstRisk=frameMetadata.values().stream().anyMatch(m->com.adasa.core.PhotoPipeline.sharpeningRisk(m.iso()==null?0:m.iso(),m.exposureNs()==null?0:m.exposureNs(),zoomRatio));
         String frameDetails=frameMetadata.size()>1?new java.util.TreeMap<>(frameMetadata).values().toString():"";
@@ -966,7 +1014,9 @@ public final class MainActivity extends Activity {
             long processingStart=SystemClock.elapsedRealtime();lastQueueMs=processingStart-captured;
             String result;
             try{
-                PhotoStore.Result saved=PhotoStore.save(getApplicationContext(),bytes,second,extraCandidate,useEnhancer,useProfile,strength,sharp,preserve,hdrRatio,actual,shotZoom,burstRisk,useLut,u->{remember(u,u);});
+                PhotoStore.Result saved=!burst.isEmpty()?SmartBurstStore.save(getApplicationContext(),burst,useProfile,strength,sharp,shotZoom,u->remember(u,u)):
+                    PhotoStore.save(getApplicationContext(),bytes,second,extraCandidate,useEnhancer,useProfile,strength,sharp,preserve,hdrRatio,actual,shotZoom,burstRisk,useLut,u->{remember(u,u);});
+                if(burst.isEmpty()&&!fallback.isEmpty())saved=new PhotoStore.Result(saved.original(),saved.improved(),"حُفظ إطار واحد؛ "+fallback+" — "+saved.status());
                 Uri finalUri=saved.improved()!=null?saved.improved():saved.original();
                 remember(saved.original(),finalUri);PhotoRecipes.remember(getApplicationContext(),saved.original(),saved.improved(),useProfile,strength,useEnhancer,sharp,hdrRatio);
                 try(android.database.Cursor metadata=getContentResolver().query(finalUri,new String[]{MediaStore.Images.Media.WIDTH,MediaStore.Images.Media.HEIGHT,MediaStore.Images.Media.SIZE},null,null,null)){
@@ -974,7 +1024,7 @@ public final class MainActivity extends Activity {
                 }catch(Exception ignored){lastPhotoFile="غير متاح";}
                 result=saved.status();measure(sampleProfile+"/save",SystemClock.elapsedRealtime()-captured);
                 try{
-                    String details=CaptureMetadata.describe(bytes,actual,mode,ev,shotZoom,strength,sharp);
+                    String details=CaptureMetadata.describe(bytes,actual,mode,ev,shotZoom,strength,sharp)+(burst.isEmpty()?"":" / إعدادات أول إطار (المرجع يختار لاحقًا)");
                     logCapture(details+" / ZSL requested: "+zslRequested+" / "+lastPhotoFile+" / "+CaptureMetadata.edgeSummary(bytes)+" / "+saved.status()+(frameDetails.isEmpty()?"":" / بيانات إطارات الالتقاط: "+frameDetails));
                     if(CaptureMetadata.motionRisk(bytes,actual,shotZoom))result+="؛ انتبه لاحتمال اهتزاز اليد";
                 }catch(Exception|OutOfMemoryError ignored){}
@@ -1064,7 +1114,7 @@ public final class MainActivity extends Activity {
         night.setContentDescription(burstSupported?"ليل: اختيار ودمج تجريبي من إطارين أو ثلاثة":"ليل: الدمج غير مدعوم");
         videoButton.setContentDescription(videoSupported?"فيديو، ينتهي التسجيل عند مغادرة التطبيق":"الفيديو غير مدعوم على هذه العدسة");
         filterButton.setText("المظهر · "+(rawMode||videoMode||filterStrength==0||profile==ImageProfile.NONE?"بدون":profile.label));
-        filterButton.setContentDescription("المظهر، الأوضاع وأدوات التصوير؛ "+(accurateLutPreview?"معاينة LUT تجريبية":"معاينة تقريبية")+"، التحسين والشحذ عند الحفظ");
+        filterButton.setContentDescription("المظهر، الأوضاع وأدوات التصوير؛ "+(accurateLutPreview?"معاينة LUT اجتازت فحص الألوان":"عينة LUT")+"، التحسين والشحذ عند الحفظ");
         meter.setEnabled(adjust&&!videoMode&&!manual&&!hdrMode&&!rawMode&&exposureMax>exposureMin);
         exposure.setEnabled(adjust&&!manual&&exposureMax>exposureMin);galleryControl.setEnabled(!busy.get());galleryControl.setAlpha(1f);
     }
@@ -1074,9 +1124,38 @@ public final class MainActivity extends Activity {
         if(effective==renderedProfile&&filterStrength==renderedStrength&&previewLutEnabled==renderedLut)return;
         renderedProfile=effective;renderedStrength=filterStrength;renderedLut=previewLutEnabled;
         LutPreview.clear(previewLayer);preview.setLayerPaint(null);accurateLutPreview=false;
+        int check=++filterPreviewGeneration, strength=filterStrength;
+        filterSample.setImageDrawable(null);filterSamplePanel.setVisibility(effective==ImageProfile.NONE?View.GONE:View.VISIBLE);
         if(effective==ImageProfile.NONE)return;
-        if(previewLutEnabled&&LutPreview.apply(previewLayer,effective,filterStrength)){accurateLutPreview=true;return;}
-        Paint paint=new Paint();paint.setColorFilter(new ColorMatrixColorFilter(effective.previewMatrix(filterStrength)));preview.setLayerPaint(paint);
+        if(previewLutEnabled&&Build.VERSION.SDK_INT>=33){
+            try{thumbnails.execute(()->{
+                boolean verified=LutPreview.verify(effective,strength);
+                runOnUiThread(()->{
+                    if(isDestroyed()||check!=filterPreviewGeneration)return;
+                    if(verified&&LutPreview.apply(previewLayer,effective,strength)){
+                        accurateLutPreview=true;filterSamplePanel.setVisibility(View.GONE);filterSample.setImageDrawable(null);updateControls();
+                    }
+                });
+            });}catch(RejectedExecutionException ignored){}
+        }
+    }
+    private void updateFilterSample(long now){
+        if(!sampleBusy.compareAndSet(false,true))return;
+        filterSampleAt=now;Bitmap bitmap;
+        try{bitmap=preview.getBitmap(160,120);}catch(RuntimeException|OutOfMemoryError e){sampleBusy.set(false);return;}
+        if(bitmap==null){sampleBusy.set(false);return;}
+        int check=filterPreviewGeneration,strength=renderedStrength;ImageProfile selected=renderedProfile;
+        try{thumbnails.execute(()->{
+            try{
+                int[] p=new int[160*120];bitmap.getPixels(p,0,160,0,0,160,120);
+                com.adasa.core.ColorLut lut=com.adasa.core.ColorLut.forProfile(selected);
+                for(int i=0;i<p.length;i++)p[i]=lut.apply(p[i],strength);
+                Bitmap result=Bitmap.createBitmap(p,160,120,Bitmap.Config.ARGB_8888);
+                runOnUiThread(()->{if(!isDestroyed()&&check==filterPreviewGeneration&&filterSamplePanel.getVisibility()==View.VISIBLE)filterSample.setImageBitmap(result);else result.recycle();});
+            }catch(RuntimeException|OutOfMemoryError ignored){}
+            finally{bitmap.recycle();sampleBusy.set(false);}
+        });}catch(RejectedExecutionException e){bitmap.recycle();sampleBusy.set(false);}
+
     }
     private void analyzePreview(long now){
         if(!analysisBusy.compareAndSet(false,true))return;analysisAt=now;
@@ -1137,22 +1216,23 @@ public final class MainActivity extends Activity {
     private void showFilters(){
         if(busy.get()||videoMode||rawMode)return;
         LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setPadding(dp(16),dp(8),dp(16),dp(8));
-        ImageProfile[] profiles=ImageProfile.values();String[] labels=new String[profiles.length];
+        ImageProfile[] profiles={ImageProfile.NONE,ImageProfile.SOFT,ImageProfile.WARM,ImageProfile.COOL,ImageProfile.FILM,ImageProfile.DOCUMENT};String[] labels=new String[profiles.length];
         for(int i=0;i<profiles.length;i++)labels[i]=profiles[i].label;
-        Spinner filters=new Spinner(this);filters.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,labels));filters.setSelection(profile.ordinal());filters.setContentDescription("الفلتر");panel.addView(filters);
+        Spinner filters=new Spinner(this);filters.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,labels));filters.setSelection(Math.max(0,Arrays.asList(profiles).indexOf(profile)));filters.setContentDescription("الفلتر");panel.addView(filters);
         TextView strengthLabel=label(filterStrength==0?"بدون فلتر":"شدة الفلتر: "+filterStrength+"%",15,FG);panel.addView(strengthLabel);
         SeekBar strengthBar=new SeekBar(this);strengthBar.setMax(100);strengthBar.setProgress(filterStrength);strengthBar.setContentDescription(strengthLabel.getText());panel.addView(strengthBar);
         strengthBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
             public void onStartTrackingTouch(SeekBar b){} public void onStopTrackingTouch(SeekBar b){}
             public void onProgressChanged(SeekBar b,int v,boolean user){strengthLabel.setText(v==0?"بدون فلتر":"شدة الفلتر: "+v+"%");b.setContentDescription(strengthLabel.getText());}
         });
-        String[] sharpLabels={"إيقاف الشحذ","شحذ ذكي (تلقائي)","شحذ يدوي خفيف","شحذ يدوي عادي"};
+        Spinner frames=new Spinner(this);frames.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"إطار واحد (ذكي)","4 إطارات (ذكي عند توفر الدعم)"}));frames.setSelection(smartFrames==4?1:0);panel.addView(frames);
+        String[] sharpLabels={"إيقاف الشحذ","خفيف تلقائي بعد الدمج","خفيف يدوي"};
         Spinner sharp=new Spinner(this);sharp.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,sharpLabels));sharp.setSelection(sharpening);sharp.setContentDescription("الشحذ");panel.addView(sharp);
         panel.addView(label("الشحذ والتحسين الذكي عند الحفظ فقط؛ الشحذ التلقائي يتوقف مع ISO مرتفع أو خطر الحركة.",13,FG));
-        new AlertDialog.Builder(this).setTitle("المظهر · معاينة تقريبية").setView(panel).setPositiveButton("تطبيق",(d,w)->{
+        new AlertDialog.Builder(this).setTitle("المظهر · LUT").setView(panel).setPositiveButton("تطبيق",(d,w)->{
             if(busy.get()||videoMode||rawMode)return;
-            profile=profiles[filters.getSelectedItemPosition()];filterStrength=strengthBar.getProgress();sharpening=sharp.getSelectedItemPosition();
-            getSharedPreferences("camera",MODE_PRIVATE).edit().putString("profile",profile.name()).putInt("filterStrength",filterStrength).putInt("sharpeningChoice",sharpening).apply();
+            smartFrames=frames.getSelectedItemPosition()==1?4:1;profile=profiles[filters.getSelectedItemPosition()];filterStrength=strengthBar.getProgress();sharpening=sharp.getSelectedItemPosition();
+            getSharedPreferences("camera",MODE_PRIVATE).edit().putInt("smartFrames",smartFrames).putString("profile",profile.name()).putInt("filterStrength",filterStrength).putInt("sharpeningChoice",sharpening).apply();
             applyFilterPreview();updateControls();
         }).setNegativeButton("إلغاء",null).show();
     }
@@ -1247,7 +1327,7 @@ public final class MainActivity extends Activity {
         CheckBox zebra=new CheckBox(this);zebra.setText("Zebra — تنبيه المناطق شديدة السطوع");zebra.setChecked(zebraEnabled);panel.addView(zebra);
         CheckBox level=new CheckBox(this);level.setText("ميزان الميل (مستشعر الجاذبية)");level.setChecked(levelEnabled);level.setEnabled(levelGuide!=null&&levelGuide.supported());panel.addView(level);
         CheckBox reduced=new CheckBox(this);reduced.setText("تقليل الحركة — إيقاف ميزان الميل المتحرك");reduced.setChecked(reduceMotion);panel.addView(reduced);
-        CheckBox lutPreview=new CheckBox(this);lutPreview.setText("معاينة LUT على Android 13+ (تجريبية، يمكن تعطيلها)");lutPreview.setChecked(previewLutEnabled);lutPreview.setEnabled(Build.VERSION.SDK_INT>=33);panel.addView(lutPreview);
+        CheckBox lutPreview=new CheckBox(this);lutPreview.setText("معاينة LUT على Android 13+ بعد فحص التطابق");lutPreview.setChecked(previewLutEnabled);lutPreview.setEnabled(Build.VERSION.SDK_INT>=33);panel.addView(lutPreview);
         CheckBox sun=new CheckBox(this);sun.setText("وضع الشمس — شريط علوي عالي التباين");sun.setChecked(sunMode);panel.addView(sun);
         CheckBox sound=new CheckBox(this);sound.setText("صوت الغالق (اختياري)");sound.setChecked(shutterSoundEnabled);panel.addView(sound);
         panel.addView(label("دقة الفيديو (معدل بت ثابت حسب الدقة)",15,FG));Spinner videoQualitySpinner=new Spinner(this);videoQualitySpinner.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"HD اقتصادي","FHD تلقائي عند الدعم"}));videoQualitySpinner.setSelection(videoQuality);panel.addView(videoQualitySpinner);
@@ -1277,7 +1357,7 @@ public final class MainActivity extends Activity {
         }).setNegativeButton("إلغاء",null).show();
     }
     private void showLab(){thumbnails.execute(()->{try{
-        String report="مسار المعاينة: "+(accurateLutPreview?"LUT GPU":"مصفوفة تقريبية أو بدون فلتر")+"\nآخر إعدادات التصوير الفعلية: "+lastCaptureDetails+"\nآخر فيديو محفوظ: "+lastVideoFile+"\nآخر JPEG محفوظ (الأبعاد والحجم): "+lastPhotoFile+"\nعيّنات جلسة الاستخدام (متنوعة الأوضاع):\nمعاينة: "+previewTimes.summary()+"\nالتقاط: "+captureTimes.summary()+"\nحفظ: "+saveTimes.summary()+"\nانتظار طابور آخر حفظ: "+lastQueueMs+" ms\nعمل المعالجة والحفظ: "+lastProcessingMs+" ms\nFPS المعاينة: "+String.format(Locale.ROOT,"%.1f",previewFps)+"\nالدقة الفعلية: "+jpegSize+"\nوضع الأداء: "+(fastResolution?"سريع":"جودة")+"\nزمن أول معاينة: "+openMs+" ms\nفتح الجهاز (من بدء الفتح): "+deviceOpenMs+" ms\nتهيئة الجلسة (من بدء الفتح): "+sessionMs+" ms\nزمن آخر التقاط (الضغط إلى JPEG/DNG): "+lastCaptureMs+" ms\nالضغط إلى إرسال الطلب: "+lastMeterMs+" ms\nالضغط إلى إشعار بدء الالتقاط: "+(lastShutterMs<0?"غير متاح":lastShutterMs+" ms")+"\nإرسال الطلب إلى استلام الإطار: "+lastJpegMs+" ms\nزمن آخر حفظ ومعالجة (يشمل انتظار الطابور): "+lastSaveMs+" ms\nحالة الحرارة: "+getSystemService(PowerManager.class).getCurrentThermalStatus()+"\nذاكرة Java المستخدمة MB: "+(Runtime.getRuntime().totalMemory()-Runtime.getRuntime().freeMemory())/1048576+"\n\n"+latencyReport()+"\nآخر 20 لقطة (محليًا): "+getSharedPreferences("camera",MODE_PRIVATE).getString("captureHistory","[]")+"\n"+CameraLab.describe(this);runOnUiThread(()->{if(isDestroyed())return;TextView t=label(report,13,FG);t.setTextIsSelectable(true);t.setPadding(dp(16),dp(12),dp(16),dp(12));ScrollView scroll=new ScrollView(this);scroll.addView(t);
+        String report="مسار المعاينة: "+(accurateLutPreview?"LUT GPU":"عينة LUT أو بدون فلتر")+"\nآخر إعدادات التصوير الفعلية: "+lastCaptureDetails+"\nآخر فيديو محفوظ: "+lastVideoFile+"\nآخر JPEG محفوظ (الأبعاد والحجم): "+lastPhotoFile+"\nعيّنات جلسة الاستخدام (متنوعة الأوضاع):\nمعاينة: "+previewTimes.summary()+"\nالتقاط: "+captureTimes.summary()+"\nحفظ: "+saveTimes.summary()+"\nانتظار طابور آخر حفظ: "+lastQueueMs+" ms\nعمل المعالجة والحفظ: "+lastProcessingMs+" ms\nFPS المعاينة: "+String.format(Locale.ROOT,"%.1f",previewFps)+"\nالدقة الفعلية: "+jpegSize+"\nوضع الأداء: "+(fastResolution?"سريع":"جودة")+"\nزمن أول معاينة: "+openMs+" ms\nفتح الجهاز (من بدء الفتح): "+deviceOpenMs+" ms\nتهيئة الجلسة (من بدء الفتح): "+sessionMs+" ms\nزمن آخر التقاط (الضغط إلى JPEG/DNG): "+lastCaptureMs+" ms\nالضغط إلى إرسال الطلب: "+lastMeterMs+" ms\nالضغط إلى إشعار بدء الالتقاط: "+(lastShutterMs<0?"غير متاح":lastShutterMs+" ms")+"\nإرسال الطلب إلى استلام الإطار: "+lastJpegMs+" ms\nزمن آخر حفظ ومعالجة (يشمل انتظار الطابور): "+lastSaveMs+" ms\nحالة الحرارة: "+getSystemService(PowerManager.class).getCurrentThermalStatus()+"\nذاكرة Java المستخدمة MB: "+(Runtime.getRuntime().totalMemory()-Runtime.getRuntime().freeMemory())/1048576+"\n\n"+latencyReport()+"\nآخر 20 لقطة (محليًا): "+getSharedPreferences("camera",MODE_PRIVATE).getString("captureHistory","[]")+"\n"+CameraLab.describe(this);runOnUiThread(()->{if(isDestroyed())return;TextView t=label(report,13,FG);t.setTextIsSelectable(true);t.setPadding(dp(16),dp(12),dp(16),dp(12));ScrollView scroll=new ScrollView(this);scroll.addView(t);
         new AlertDialog.Builder(this).setTitle("مختبر الكاميرا").setView(scroll).setPositiveButton("إغلاق",null).setNeutralButton("نسخ التقرير",(d,w)->{android.content.ClipboardManager c=getSystemService(android.content.ClipboardManager.class);c.setPrimaryClip(ClipData.newPlainText("Adasa camera report",report));}).show();});
     }catch(Exception e){message("تعذر قراءة قدرات الكاميرا");}});}
     private void openLast(){

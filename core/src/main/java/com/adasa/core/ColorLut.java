@@ -2,44 +2,59 @@ package com.adasa.core;
 
 import java.util.concurrent.ConcurrentHashMap;
 
-/** One 33³ sRGB LUT shared by the software exporter and GPU preview. */
+/** Original 17³ RGB look table, shared by preview and JPEG export. */
 public final class ColorLut {
-    public static final int SIZE=33;
+    public static final int SIZE=17;
     private static final ConcurrentHashMap<ImageProfile,ColorLut> CACHE=new ConcurrentHashMap<>();
     private static final int[] BASE=new int[256],FRACTION=new int[256];
     static{for(int i=0;i<256;i++){int p=i*(SIZE-1);BASE[i]=Math.min(SIZE-2,p/255);FRACTION[i]=p-BASE[i]*255;}}
-    private final int[] atlas=new int[SIZE*SIZE*SIZE];
+    private final boolean identity;
+    private final byte[] rgb=new byte[SIZE*SIZE*SIZE*3];
     private ColorLut(ImageProfile profile){
-        float[] matrix=profile.previewMatrix();
+        identity=profile==ImageProfile.NONE||profile==ImageProfile.DETAIL;
         for(int b=0;b<SIZE;b++)for(int g=0;g<SIZE;g++)for(int r=0;r<SIZE;r++){
-            int p=0xff000000|((r*255+16)/32)<<16|((g*255+16)/32)<<8|(b*255+16)/32;
-            atlas[index(r,g,b)]=ImageProfile.applyMatrix(p,matrix);
+            int p=0xff000000|((r*255+8)/16)<<16|((g*255+8)/16)<<8|(b*255+8)/16;
+            int value=look(profile,p), i=index(r,g,b)*3;
+            rgb[i]=(byte)(value>>>16);rgb[i+1]=(byte)(value>>>8);rgb[i+2]=(byte)value;
         }
     }
+    static int look(ImageProfile profile,int p){
+        int r=p>>>16&255,g=p>>>8&255,b=p&255;
+        float y=(54*r+183*g+19*b)/256f;
+        float middle=Math.max(0,Math.min(1,Math.min((y-16)/55,(240-y)/55)));
+        float rr=r,gg=g,bb=b;
+        switch(profile){
+            case SOFT -> {float lift=8*middle*Math.max(0,1-y/160);rr+=lift+(r-y)*.10f*middle;gg+=lift+(g-y)*.10f*middle;bb+=lift+(b-y)*.10f*middle;}
+            case WARM,COOL -> {
+                float skin=r>g&&g>b&&r-g<85&&g-b<65?.5f:1;
+                float k=middle*skin*(profile==ImageProfile.WARM?1:-1);
+                rr+=18*k;bb-=14*k;
+            }
+            case FILM -> {rr=film(r);gg=film(g);bb=film(b);}
+            case DOCUMENT -> {rr=gg=bb=128+(y-128)*1.25f;}
+            case NONE,DETAIL -> {return p;}
+            default -> {return profile.transform(p);}
+        }
+        return (p&0xff000000)|(ImageProfile.clamp(Math.round(rr))<<16)|(ImageProfile.clamp(Math.round(gg))<<8)|ImageProfile.clamp(Math.round(bb));
+    }
+    private static float film(float c){float t=c/255f;return 12+230*t*t*(3-2*t);}
     public static ColorLut forProfile(ImageProfile p){return CACHE.computeIfAbsent(p,ColorLut::new);}
     private static int index(int r,int g,int b){return g*SIZE*SIZE+b*SIZE+r;}
-    public int[] atlasPixels(){return atlas.clone();}
+    public int[] atlasPixels(){int[] atlas=new int[rgb.length/3];for(int i=0;i<atlas.length;i++)atlas[i]=0xff000000|((rgb[i*3]&255)<<16)|((rgb[i*3+1]&255)<<8)|(rgb[i*3+2]&255);return atlas;}
     public int apply(int p,int intensity){
-        if(intensity<=0)return p;
+        if(intensity<=0||identity)return p;
         int r=p>>>16&255,g=p>>>8&255,b=p&255;
-        int i=index(BASE[r],BASE[g],BASE[b]),fr=FRACTION[r],fg=FRACTION[g],fb=FRACTION[b];
-        int u=1,v=SIZE*SIZE,w=SIZE,first,second,hi,mid,lo;
-        if(fr>=fg){
-            if(fg>=fb){first=u;second=u+v;hi=fr;mid=fg;lo=fb;}
-            else if(fr>=fb){first=u;second=u+w;hi=fr;mid=fb;lo=fg;}
-            else{first=w;second=w+u;hi=fb;mid=fr;lo=fg;}
-        }else{
-            if(fr>=fb){first=v;second=v+u;hi=fg;mid=fr;lo=fb;}
-            else if(fg>=fb){first=v;second=v+w;hi=fg;mid=fb;lo=fr;}
-            else{first=w;second=w+v;hi=fb;mid=fg;lo=fr;}
+        int i=index(BASE[r],BASE[g],BASE[b])*3;
+        int fr=FRACTION[r],fg=FRACTION[g],fb=FRACTION[b];
+        int u=3,v=SIZE*SIZE*3,w=SIZE*3,out=p&0xff000000;
+        for(int ch=0;ch<3;ch++){
+            int j=i+ch;
+            int a=lerp(rgb[j]&255,rgb[j+u]&255,fr), c=lerp(rgb[j+v]&255,rgb[j+v+u]&255,fr);
+            int d=lerp(rgb[j+w]&255,rgb[j+w+u]&255,fr), e=lerp(rgb[j+w+v]&255,rgb[j+w+v+u]&255,fr);
+            int value=lerp(lerp(a,c,fg),lerp(d,e,fg),fb);
+            out|=value<<(16-8*ch);
         }
-        int a=atlas[i],c=atlas[i+first],d=atlas[i+second],e=atlas[i+u+v+w],out=p&0xff000000;
-        int wa=255-hi,wc=hi-mid,wd=mid-lo,we=lo;
-        for(int shift=0;shift<=16;shift+=8){
-            int value=((a>>>shift&255)*wa+(c>>>shift&255)*wc+(d>>>shift&255)*wd+(e>>>shift&255)*we+127)/255;
-            if(intensity<100)value=(value*intensity+(p>>>shift&255)*(100-intensity)+50)/100;
-            out|=value<<shift;
-        }
-        return out;
+        return PhotoPipeline.mix(p,out,intensity);
     }
+    private static int lerp(int a,int b,int f){return (a*(255-f)+b*f+127)/255;}
 }

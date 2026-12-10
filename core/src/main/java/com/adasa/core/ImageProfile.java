@@ -3,7 +3,8 @@ package com.adasa.core;
 /** Local, bounded color transforms. No synthesized details or external service. */
 public enum ImageProfile {
     NONE("بدون فلتر"), NATURAL("طبيعي"), DETAIL("شحذ خفيف"), VIVID("ألوان حيوية"),
-    WARM("دافئ"), COOL("بارد"), MONO("أبيض وأسود"), DOCUMENT("مستند");
+    WARM("دافئ قوي"), COOL("بارد قوي"), MONO("أبيض وأسود"), DOCUMENT("مستند"),
+    SOFT("ناعم"), FILM("فيلم");
     public final String label;
     ImageProfile(String label){this.label=label;}
     public int transform(int p){return applyMatrix(p,previewMatrix());}
