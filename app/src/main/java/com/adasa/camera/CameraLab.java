@@ -10,7 +10,7 @@ import java.util.Arrays;
 final class CameraLab {
     static String describe(Context context) throws CameraAccessException {
         CameraManager m=context.getSystemService(CameraManager.class);
-        StringBuilder s=new StringBuilder("فحص الكاميرا — عدسة\n");
+        StringBuilder s=new StringBuilder("فحص الكاميرا — عدسة\nالدعم المعلن من الجهاز لا يعني استخدام كل ميزة في كل لقطة أو ضمان الجودة.\n");
         s.append(android.os.Build.MANUFACTURER).append(" ").append(android.os.Build.MODEL).append("\nAndroid ").append(android.os.Build.VERSION.RELEASE).append("\n\n");
         for(String id:m.getCameraIdList()){
             CameraCharacteristics c=m.getCameraCharacteristics(id);

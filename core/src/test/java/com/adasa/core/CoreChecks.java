@@ -74,6 +74,23 @@ public final class CoreChecks {
         check(ImageProfile.detail(0xff808080,0xff808080,0xff808080)==0xff808080,"no synthetic flat detail");
         check(ImageProfile.detail(0xff505050,0xff606060,0xff505050)>0xff606060,"detail sharpens edge conservatively");
         for(ImageProfile profile:ImageProfile.values())check((profile.transform(0xffe0f010)>>>24)==255,"alpha preserved "+profile);
+        // Compare shared hardware matrix with saved color transforms, before JPEG and scene enhancement.
+        for(ImageProfile profile:ImageProfile.values()){
+            float[] matrix=profile.previewMatrix();int worst=0;
+            for(int r=0;r<=255;r+=17)for(int g=0;g<=255;g+=17)for(int blue=0;blue<=255;blue+=17){
+                int actual=profile.transform(0xff000000|r<<16|g<<8|blue);
+                for(int ch=0;ch<3;ch++){
+                    int approx=ImageProfile.clamp(Math.round(matrix[ch*5]*r+matrix[ch*5+1]*g+matrix[ch*5+2]*blue+matrix[ch*5+4]));
+                    worst=Math.max(worst,Math.abs(approx-((actual>>>(16-8*ch))&255)));
+                }
+            }
+            check(worst<=12,"preview color tolerance "+profile+" max="+worst);
+        }
+        check(VideoLimits.fileLimit(VideoLimits.RESERVE)==0,"reject insufficient storage");
+        check(VideoLimits.fileLimit(VideoLimits.RESERVE+VideoLimits.MIN_FILE)==VideoLimits.MIN_FILE,"reserve protected");
+        check(VideoLimits.fileLimit(Long.MAX_VALUE)==VideoLimits.MAX_FILE,"recording file cap");
+        check(VideoLimits.durationMs(0)==60_000&&VideoLimits.durationMs(99)==1_200_000,"duration bounds");
+        check(VideoLimits.lowSpace(VideoLimits.RESERVE)&&!VideoLimits.lowSpace(VideoLimits.RESERVE+1),"low storage threshold");
         HdrFusion hdr=new HdrFusion(4);
         check(hdr.normalized(0xff808080)>0xff808080,"exposure normalization");
         check(hdr.merge(0xff505050,0xff303030)==0xff505050,"HDR preserves midtones");
