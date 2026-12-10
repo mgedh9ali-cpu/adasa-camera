@@ -19,6 +19,13 @@ record CaptureMetadata(Long exposureNs,Integer iso,Integer awb,Integer awbMode,S
         ExifInterface e=exif(jpeg);return e==null?0:(long)(e.getAttributeDouble(ExifInterface.TAG_EXPOSURE_TIME,0)*1e9);
     }
     static boolean motionRisk(byte[] jpeg,CaptureMetadata m,float zoom){return PhotoPipeline.motionRisk(exposure(jpeg,m),zoom);}
+    static int sensitivity(byte[] jpeg,CaptureMetadata m){
+        if(m!=null&&m.iso!=null)return m.iso;
+        ExifInterface e=exif(jpeg);return e==null?0:e.getAttributeInt(ExifInterface.TAG_ISO_SPEED_RATINGS,0);
+    }
+    static boolean sharpeningRisk(byte[] jpeg,CaptureMetadata m,float zoom){
+        return PhotoPipeline.sharpeningRisk(sensitivity(jpeg,m),exposure(jpeg,m),zoom);
+    }
     static String edgeSummary(byte[] jpeg){
         android.graphics.BitmapFactory.Options options=new android.graphics.BitmapFactory.Options();options.inSampleSize=16;
         android.graphics.Bitmap bitmap=android.graphics.BitmapFactory.decodeByteArray(jpeg,0,jpeg.length,options);

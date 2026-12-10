@@ -10,9 +10,10 @@ public final class ColorLut {
     static{for(int i=0;i<256;i++){int p=i*(SIZE-1);BASE[i]=Math.min(SIZE-2,p/255);FRACTION[i]=p-BASE[i]*255;}}
     private final int[] atlas=new int[SIZE*SIZE*SIZE];
     private ColorLut(ImageProfile profile){
+        float[] matrix=profile.previewMatrix();
         for(int b=0;b<SIZE;b++)for(int g=0;g<SIZE;g++)for(int r=0;r<SIZE;r++){
             int p=0xff000000|((r*255+16)/32)<<16|((g*255+16)/32)<<8|(b*255+16)/32;
-            atlas[index(r,g,b)]=profile.transform(p);
+            atlas[index(r,g,b)]=ImageProfile.applyMatrix(p,matrix);
         }
     }
     public static ColorLut forProfile(ImageProfile p){return CACHE.computeIfAbsent(p,ColorLut::new);}

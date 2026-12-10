@@ -6,24 +6,19 @@ public enum ImageProfile {
     WARM("دافئ"), COOL("بارد"), MONO("أبيض وأسود"), DOCUMENT("مستند");
     public final String label;
     ImageProfile(String label){this.label=label;}
-    public int transform(int p){
-        if(this==NONE)return p;
-        int r=p>>>16&255,g=p>>>8&255,b=p&255,y=FastTone.luma(p);
-        if(this==MONO)return (p&0xff000000)|(y<<16)|(y<<8)|y;
-        if(this==DOCUMENT){int t=clamp(128+(y-128)*5/4);return (p&0xff000000)|(t<<16)|(t<<8)|t;}
-        int saturation=saturationPercent();
-        // Limit color gain on likely skin hues, preserve neutral grays.
-        if(r>g&&g>b&&r-g<85&&g-b<65)saturation=Math.min(saturation,105);
-        r=y+(r-y)*saturation/100;g=y+(g-y)*saturation/100;b=y+(b-y)*saturation/100;
-        int warmth=warmth();
-        int mid=y*(255-y)*4;
-        r+=warmth*mid/65025;b-=warmth*mid/65025;
-        return (p&0xff000000)|(clamp(r)<<16)|(clamp(g)<<8)|clamp(b);
+    public int transform(int p){return applyMatrix(p,previewMatrix());}
+    /** Same affine color transform as the preview, including strength before gamut clipping. */
+    public static int applyMatrix(int p,float[] m){
+        int r=p>>>16&255,g=p>>>8&255,b=p&255;
+        int rr=clamp(Math.round(m[0]*r+m[1]*g+m[2]*b+m[4]));
+        int gg=clamp(Math.round(m[5]*r+m[6]*g+m[7]*b+m[9]));
+        int bb=clamp(Math.round(m[10]*r+m[11]*g+m[12]*b+m[14]));
+        return (p&0xff000000)|(rr<<16)|(gg<<8)|bb;
     }
     private int saturationPercent(){return this==VIVID?116:this==NATURAL?103:100;}
     private int warmth(){return this==WARM?7:this==COOL?-7:0;}
-    /** GPU-friendly approximation of the same color parameters used at save time.
-     * Adaptive warming/skin protection and spatial DETAIL cannot be represented exactly by a matrix.
+    /** Shared affine color parameters for preview and save.
+     * Spatial DETAIL is intentionally excluded from the matrix.
      * The preview intentionally excludes scene enhancement and JPEG encoding. */
     public float[] previewMatrix(){
         float saturation=saturationPercent()/100f;
@@ -46,7 +41,7 @@ public enum ImageProfile {
         return matrix;
     }
     public void apply(int[] pixels,int count){apply(pixels,count,100);}
-    public void apply(int[] pixels,int count,int strength){if(strength<=0)return;for(int i=0;i<count;i++)pixels[i]=strength>=100?transform(pixels[i]):PhotoPipeline.mix(pixels[i],transform(pixels[i]),strength);}
+    public void apply(int[] pixels,int count,int strength){if(strength<=0)return;float[] matrix=previewMatrix(strength);for(int i=0;i<count;i++)pixels[i]=applyMatrix(pixels[i],matrix);}
     static int clamp(int x){return Math.max(0,Math.min(255,x));}
     /** Mild 3-tap luminance sharpening; reject noisy low-contrast differences. */
     public static int detail(int left,int center,int right){

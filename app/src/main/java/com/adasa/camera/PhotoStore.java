@@ -31,14 +31,20 @@ final class PhotoStore {
         return save(c,jpeg,second,null,enhance,profile,100,1,keepOriginal,hdrRatio,originalReady);
     }
     static Result save(Context c,byte[] jpeg,byte[] second,byte[] third,boolean enhance,ImageProfile profile,int strength,int sharpening,boolean keepOriginal,double hdrRatio,Consumer<Uri> originalReady) throws IOException {
+        return save(c,jpeg,second,third,enhance,profile,strength,sharpening,keepOriginal,hdrRatio,null,1f,false,false,originalReady);
+    }
+    static Result save(Context c,byte[] jpeg,byte[] second,byte[] third,boolean enhance,ImageProfile profile,int strength,int sharpening,boolean keepOriginal,double hdrRatio,CaptureMetadata actual,float zoom,boolean burstRisk,boolean useLut,Consumer<Uri> originalReady) throws IOException {
         String name="ADASA_"+System.currentTimeMillis()+"_"+UUID.randomUUID().toString().substring(0,6);
         int orientation=new ExifInterface(new ByteArrayInputStream(jpeg)).getAttributeInt(ExifInterface.TAG_ORIENTATION,ExifInterface.ORIENTATION_NORMAL);
         Uri original=write(c,name+"_original.jpg",out->JpegPrivacy.write(jpeg,out,orientation));
         originalReady.accept(original);
         if(strength<=0)profile=ImageProfile.NONE;
-        if(!enhance&&profile==ImageProfile.NONE&&second==null&&third==null)return new Result(original,null,"تم حفظ الصورة");
+        if(!enhance&&profile==ImageProfile.NONE&&second==null&&third==null&&sharpening<2)return new Result(original,null,"تم حفظ الصورة");
         Bitmap bitmap=null,extra=null;
         try{
+            boolean risky=burstRisk||CaptureMetadata.sharpeningRisk(jpeg,actual,zoom)
+                ||(second!=null&&CaptureMetadata.sharpeningRisk(second,null,zoom))
+                ||(third!=null&&CaptureMetadata.sharpeningRisk(third,null,zoom));
             BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;BitmapFactory.decodeByteArray(jpeg,0,jpeg.length,bounds);
             long pixelCount=(long)bounds.outWidth*bounds.outHeight;
             if(bounds.outWidth<=0||bounds.outHeight<=0||pixelCount>ProcessingBudget.MAX_PIXELS)return new Result(original,null,"حُفظ الأصل؛ الدقة تتجاوز حد المعالجة");
@@ -62,7 +68,7 @@ final class PhotoStore {
             }
             boolean wantsFusion=second!=null;
             boolean canFuse=wantsFusion&&hasBudget(c,pixelCount,2)&&thermalAllows(c);
-            if((!enhance||!tone.active())&&!canFuse&&profile==ImageProfile.NONE)return new Result(original,null,wantsFusion?"حُفظ الأصل؛ تخطي الدمج بسبب الذاكرة أو الحرارة":"حُفظت الصورة؛ الإضاءة متوازنة");
+            if((!enhance||!tone.active())&&!canFuse&&profile==ImageProfile.NONE&&sharpening<2)return new Result(original,null,wantsFusion?"حُفظ الأصل؛ تخطي الدمج بسبب الذاكرة أو الحرارة":"حُفظت الصورة؛ الإضاءة متوازنة");
             if(!hasBudget(c,pixelCount,1))return new Result(original,null,"حُفظ الأصل؛ ذاكرة المعالجة محدودة");
             BitmapFactory.Options opts=new BitmapFactory.Options();opts.inMutable=true;opts.inPreferredConfig=Bitmap.Config.ARGB_8888;opts.inPreferredColorSpace=ColorSpace.get(ColorSpace.Named.SRGB);
             bitmap=BitmapFactory.decodeByteArray(jpeg,0,jpeg.length,opts);
@@ -107,10 +113,11 @@ final class PhotoStore {
                 }catch(Exception|OutOfMemoryError ignored){fused=false;}
                 if(!fused&&extra!=null){extra.recycle();extra=null;}
             }
-            if((!enhance||!tone.active())&&!fused&&!selectedSecond&&profile==ImageProfile.NONE)return new Result(original,null,canFuse?"حُفظ الأصل؛ لم يتطابق الإطار الإضافي":"حُفظ الأصل؛ تخطي الدمج بسبب الذاكرة أو الحرارة أو اختلاف الدقة");
+            if((!enhance||!tone.active())&&!fused&&!selectedSecond&&profile==ImageProfile.NONE&&sharpening<2)return new Result(original,null,canFuse?"حُفظ الأصل؛ لم يتطابق الإطار الإضافي":"حُفظ الأصل؛ تخطي الدمج بسبب الذاكرة أو الحرارة أو اختلاف الدقة");
             // Bulk strip IO and integer LUT replace per-pixel Bitmap.getPixel/double operations.
             long changedFusion=0,changedColor=0;boolean applyTone=enhance&&tone.active(),applyProfile=profile!=ImageProfile.NONE&&profile!=ImageProfile.DETAIL;
-            ColorLut lut=applyProfile?ColorLut.forProfile(profile):null;
+            ColorLut lut=applyProfile&&useLut?ColorLut.forProfile(profile):null;
+            float[] colorMatrix=applyProfile?profile.previewMatrix(strength):null;
             final int strip=24;int[] pixels=new int[w*strip],other=fused?new int[w*strip]:null;
             for(int y=0;y<h;y+=strip){
                 int rows=Math.min(strip,h-y);bitmap.getPixels(pixels,0,w,0,y,w,rows);
@@ -129,20 +136,21 @@ final class PhotoStore {
                 }
                 if(applyTone||applyProfile)for(int i=0;i<w*rows;i++){
                     int before=pixels[i],after=applyTone?tone.apply(before):before;
-                    if(lut!=null)after=lut.apply(after,strength);
+                    if(lut!=null)after=lut.apply(after,strength);else if(applyProfile)after=ImageProfile.applyMatrix(after,colorMatrix);
                     if(after!=before)changedColor++;pixels[i]=after;
                 }
                 bitmap.setPixels(pixels,0,w,0,y,w,rows);
             }
             if(extra!=null){extra.recycle();extra=null;}
-            boolean sharpen=profile==ImageProfile.DETAIL||enhance&&(changedColor>0||changedFusion>0||selectedSecond)&&profile!=ImageProfile.DOCUMENT;
-            long sharpened=sharpen?sharpenRows(bitmap,profile==ImageProfile.DETAIL?Math.min(sharpening,strength<50?1:2):sharpening):0;
+            int effectiveSharpening=PhotoPipeline.sharpeningStrength(sharpening,profile==ImageProfile.DETAIL,strength,risky,
+                enhance&&(changedColor>0||changedFusion>0||selectedSecond),profile==ImageProfile.DOCUMENT);
+            long sharpened=sharpenRows(bitmap,effectiveSharpening);
             if(fused&&changedFusion==0)fused=false;
             if(changedColor==0&&changedFusion==0&&sharpened==0&&!selectedSecond)
                 return new Result(original,null,"حُفظ الأصل؛ لم يلزم تحسين");
             // Encode straight into a pending MediaStore item; avoid a second full JPEG copy.
             Uri improved=writeEnhanced(c,name+".jpg",bitmap,metadataSource);
-            return new Result(original,improved,fused?(hdr!=null?"حُفظت نتيجة HDR التجريبية والأصل":"حُفظت نتيجة الدمج والأصل"):selectedSecond?"حُفظ الأصل واللقطة الأوضح":wantsFusion?"حُفظ الأصل والتحسين الفردي دون دمج":"حُفظ الأصل والنسخة المحسّنة");
+            return new Result(original,improved,fused?(hdr!=null?"حُفظت نتيجة حماية الإضاءة والأصل":"حُفظت نتيجة الدمج والأصل"):selectedSecond?"حُفظ الأصل واللقطة الأوضح":wantsFusion?"حُفظ الأصل والتحسين الفردي دون دمج":"حُفظ الأصل والنسخة المحسّنة");
         }catch(Exception|OutOfMemoryError e){return new Result(original,null,"حُفظ الأصل؛ تعذر التحسين");}
         finally{if(bitmap!=null)bitmap.recycle();if(extra!=null)extra.recycle();}
     }
@@ -208,12 +216,14 @@ final class PhotoStore {
             }
             ContentValues done=new ContentValues();done.put(MediaStore.Images.Media.IS_PENDING,0);
             if(r.update(uri,done,null,null)!=1)throw new IOException("publish");return uri;
-        }catch(Exception e){try{r.delete(uri,null,null);}catch(Exception ignored){}throw new IOException(e);}
+        }catch(Exception e){try{r.delete(uri,null,null);}catch(Exception ignored){}throw e instanceof IOException io?io:new IOException(e);}
         catch(OutOfMemoryError e){try{r.delete(uri,null,null);}catch(Exception ignored){}throw e;}
     }
     interface Writer{void write(OutputStream stream)throws IOException;}
     private static Uri write(Context c,String name,Writer action)throws IOException{return writeMedia(c,name,"image/jpeg",action);}
-    static Uri writeMedia(Context c,String name,String mime,Writer action)throws IOException{
+    interface Validator{void validate(java.io.FileDescriptor file)throws IOException;}
+    static Uri writeMedia(Context c,String name,String mime,Writer action)throws IOException{return writeMedia(c,name,mime,action,null);}
+    static Uri writeMedia(Context c,String name,String mime,Writer action,Validator validator)throws IOException{
         ContentResolver r=c.getContentResolver();ContentValues v=new ContentValues();
         v.put(MediaStore.Images.Media.DISPLAY_NAME,name);v.put(MediaStore.Images.Media.MIME_TYPE,mime);
         v.put(MediaStore.Images.Media.RELATIVE_PATH,Environment.DIRECTORY_DCIM+"/Adasa");
@@ -222,10 +232,14 @@ final class PhotoStore {
         if(uri==null)throw new IOException("insert");
         try{
             try(OutputStream out=r.openOutputStream(uri)){if(out==null)throw new IOException("stream");action.write(out);}
+            if(validator!=null)try(android.os.ParcelFileDescriptor fd=r.openFileDescriptor(uri,"r")){
+                if(fd==null)throw new IOException("validation file");
+                validator.validate(fd.getFileDescriptor());
+            }
             ContentValues done=new ContentValues();done.put(MediaStore.Images.Media.IS_PENDING,0);
             if(r.update(uri,done,null,null)!=1)throw new IOException("publish");
             return uri;
-        }catch(Exception e){try{r.delete(uri,null,null);}catch(Exception ignored){}throw new IOException(e);}
+        }catch(Exception e){try{r.delete(uri,null,null);}catch(Exception ignored){}throw e instanceof IOException io?io:new IOException(e);}
         catch(OutOfMemoryError e){try{r.delete(uri,null,null);}catch(Exception ignored){}throw e;}
     }
 }

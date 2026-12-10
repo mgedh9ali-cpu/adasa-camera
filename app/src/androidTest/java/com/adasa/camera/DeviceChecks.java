@@ -31,6 +31,11 @@ public final class DeviceChecks extends Instrumentation {
             ExifInterface exif=new ExifInterface(sample.getAbsolutePath());exif.setAttribute(ExifInterface.TAG_ORIENTATION,"6");
             exif.setAttribute(ExifInterface.TAG_GPS_LATITUDE,"12/1,20/1,42/1");exif.setAttribute(ExifInterface.TAG_GPS_LATITUDE_REF,"N");
             exif.setAttribute(ExifInterface.TAG_GPS_LONGITUDE,"67/1,53/1,24/1");exif.setAttribute(ExifInterface.TAG_GPS_LONGITUDE_REF,"E");exif.saveAttributes();
+            // Exercise the same fail-closed GPS validator used before publishing DNG.
+            try(FileInputStream in=new FileInputStream(sample)){
+                try{RawCapture.verifyNoLocation(in.getFD());throw new AssertionError("GPS accepted by RAW privacy gate");}
+                catch(RawCapture.LocationUnverified expected){}
+            }
             byte[] jpeg;
             try(InputStream in=new FileInputStream(sample);ByteArrayOutputStream out=new ByteArrayOutputStream()){
                 byte[] buffer=new byte[8192];int n;while((n=in.read(buffer))!=-1)out.write(buffer,0,n);jpeg=out.toByteArray();
@@ -41,6 +46,10 @@ public final class DeviceChecks extends Instrumentation {
                 ExifInterface actual=new ExifInterface(in);
                 if(actual.getLatLong(new float[2])||actual.getAttribute(ExifInterface.TAG_GPS_LATITUDE)!=null)throw new AssertionError("GPS remains");
                 if(actual.getAttributeInt(ExifInterface.TAG_ORIENTATION,0)!=6)throw new AssertionError("orientation lost");
+            }
+            try(android.os.ParcelFileDescriptor fd=c.getContentResolver().openFileDescriptor(saved,"r")){
+                if(fd==null)throw new AssertionError("missing clean file");
+                RawCapture.verifyNoLocation(fd.getFileDescriptor());
             }
             try(android.database.Cursor row=c.getContentResolver().query(saved,new String[]{android.provider.MediaStore.Images.Media.IS_PENDING},null,null,null)){
                 if(row==null||!row.moveToFirst()||row.getInt(0)!=0)throw new AssertionError("photo not published");

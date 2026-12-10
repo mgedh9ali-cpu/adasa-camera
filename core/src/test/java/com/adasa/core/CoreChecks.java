@@ -84,8 +84,29 @@ public final class CoreChecks {
                     worst=Math.max(worst,Math.abs(approx-((actual>>>(16-8*ch))&255)));
                 }
             }
-            check(worst<=12,"preview color tolerance "+profile+" max="+worst);
+            check(worst<=1,"preview color tolerance "+profile+" max="+worst);
         }
+        for(ImageProfile profile:ImageProfile.values())for(int strength:new int[]{0,25,50,75,100}){
+            float[] matrix=profile.previewMatrix(strength);int[] colors={0xff000000,0xffffffff,0xffff0000,0xffe6a078,0xff317bc3};
+            int[] actual=colors.clone();profile.apply(actual,actual.length,strength);
+            for(int i=0;i<colors.length;i++)check(actual[i]==ImageProfile.applyMatrix(colors[i],matrix),"color parity "+profile+" "+strength+" "+i);
+        }
+        check(!PhotoPipeline.sharpeningRisk(800,10_000_000,1),"ISO 800 not high risk");
+        check(PhotoPipeline.sharpeningRisk(801,10_000_000,1),"ISO above 800 blocks automatic sharpen");
+        check(PhotoPipeline.sharpeningRisk(100,50_000_000,1),"slow exposure blocks automatic sharpen");
+        check(PhotoPipeline.sharpeningStrength(1,false,100,true,true,false)==0,"smart sharpening suppressed by risk");
+        check(PhotoPipeline.sharpeningStrength(1,false,100,false,true,false)==1,"safe smart sharpening");
+        check(PhotoPipeline.sharpeningStrength(1,false,100,false,true,true)==0,"smart document not sharpened");
+        check(PhotoPipeline.sharpeningStrength(2,false,100,true,false,false)==1,"explicit light overrides risk");
+        check(PhotoPipeline.sharpeningStrength(3,false,100,true,false,false)==2,"explicit normal overrides risk");
+        check(PhotoPipeline.sharpeningStrength(3,true,20,true,true,false)==1,"manual detail single bounded pass");
+        check(PhotoPipeline.sharpeningStrength(1,true,100,true,true,false)==1,"explicit detail overrides risk");
+        check(PhotoPipeline.sharpeningStrength(0,true,100,true,true,false)==0,"off overrides detail");
+        check(PhotoPipeline.sharpeningStrength(1,true,0,true,true,false)==0,"zero filter strength disables detail");
+        check(VideoLimits.encodingBitrate(1280,720,30)==8_000_000,"720p bitrate");
+        check(VideoLimits.encodingBitrate(1920,1080,30)==16_000_000,"1080p30 bitrate");
+        check(VideoLimits.encodingBitrate(1080,1920,60)==24_000_000,"1080p60 bitrate");
+        check(VideoLimits.encodingBitrate(7680,4320,60)==40_000_000,"high resolution bitrate capped");
         check(VideoLimits.fileLimit(VideoLimits.RESERVE)==0,"reject insufficient storage");
         check(VideoLimits.fileLimit(VideoLimits.RESERVE+VideoLimits.MIN_FILE)==VideoLimits.MIN_FILE,"reserve protected");
         check(VideoLimits.fileLimit(Long.MAX_VALUE)==VideoLimits.MAX_FILE,"recording file cap");
@@ -178,9 +199,9 @@ public final class CoreChecks {
             check(lut.atlasPixels().length==33*33*33,"shared atlas size "+profile);
         }
         int[] goldenInput={0xff734c39,0xffc28f70,0xff627a9d,0xff576c43,0xff808080};
-        int[][] golden={{0xff774c36,0xffc68f6c,0xff667a99,0xff5b6c3f,0xff84807c},
-            {0xff704c3d,0xffbe8f74,0xff5e7aa1,0xff536c47,0xff7c8084},
-            {0xff744c38,0xffc38f6f,0xff607aa1,0xff566d40,0xff808080},
+        int[][] golden={{0xff764c36,0xffc58f6d,0xff657a9a,0xff5a6c40,0xff83807d},
+            {0xff704c3c,0xffbf8f73,0xff5f7aa0,0xff546c46,0xff7d8083},
+            {0xff774b36,0xffc68e6d,0xff607aa1,0xff566d40,0xff808080},
             {0xff554944,0xffa89990,0xff707782,0xff5c6256,0xff818181}};
         ImageProfile[] goldenProfiles={ImageProfile.WARM,ImageProfile.COOL,ImageProfile.VIVID,ImageProfile.DOCUMENT};
         for(int p=0;p<goldenProfiles.length;p++){
@@ -191,8 +212,8 @@ public final class CoreChecks {
         check(atlas[32]==ImageProfile.WARM.transform(0xffff0000)&&atlas[32*33]==ImageProfile.WARM.transform(0xff0000ff)&&atlas[32*33*33]==ImageProfile.WARM.transform(0xff00ff00),"LUT axis order matches GPU atlas");
         int[] zebras=SceneAnalysis.zebra(new int[]{0xffffffff,0xff808080,0xff000000,0xffffffff},2,2);
         check(zebras[0]!=0&&zebras[1]==0&&zebras[2]==0,"zebra only bright sampled pixels");
-        check(VideoLimits.avcBitrate(1920,1080,30,2)>VideoLimits.avcBitrate(1920,1080,30,1)&&VideoLimits.avcBitrate(1920,1080,30,1)>VideoLimits.avcBitrate(1920,1080,30,0),"video quality bitrate tiers");
-        check(VideoLimits.avcBitrate(7680,4320,60,2)==24_000_000,"video bitrate hard cap");
+        check(VideoLimits.avcBitrate(1920,1080,30,2)==16_000_000&&VideoLimits.avcBitrate(1920,1080,30,0)==16_000_000,"fixed target independent of old compression tier");
+        check(VideoLimits.avcBitrate(7680,4320,60,2)==40_000_000,"video bitrate hard cap");
         jpegPrivacyChecks();
         System.out.println("Passed "+checks+" checks");
     }

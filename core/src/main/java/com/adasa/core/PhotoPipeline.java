@@ -7,6 +7,15 @@ public final class PhotoPipeline {
     public static boolean motionRisk(long ns,float zoom){
         return ns>0&&ns>33_333_333L/Math.max(1f,zoom);
     }
+    public static boolean sharpeningRisk(int iso,long exposureNs,float zoom){return iso>800||motionRisk(exposureNs,zoom);}
+    /** Choice: 0 off, 1 smart, 2 explicit light, 3 explicit normal.
+     * DETAIL is itself an explicit request; choose a single bounded pass. */
+    public static int sharpeningStrength(int choice,boolean detail,int strength,boolean risky,boolean smartChanged,boolean document){
+        if(choice<=0)return 0;
+        if(detail&&strength>0)return Math.min(choice==3?2:1,strength<50?1:2);
+        if(choice>=2)return choice==3?2:1;
+        return !risky&&smartChanged&&!document?1:0;
+    }
     /** 3x3 Gaussian unsharp mask, bounded inside local luminance extrema and RGB gamut.
      * Skip shadows, highlights, likely skin and weak/noisy or very high-contrast edges. */
     public static int sharpen(int[] top,int[] center,int[] bottom,int x,int strength){

@@ -36,7 +36,7 @@ final class VideoRecording {
         Size[] ordered=sizes.clone();java.util.Arrays.sort(ordered,java.util.Comparator.comparingLong((Size sz)->(long)sz.getWidth()*sz.getHeight()).reversed());
         MediaCodecInfo[] codecs=new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos();
         // Prefer 720p on warm devices; 1080p on a cool device, with actual AVC capability checks.
-        int maxW=warm?1280:1920,maxH=warm?720:1080;
+        int maxW=warm||quality==0?1280:1920,maxH=warm||quality==0?720:1080;
         for(Size size:ordered){
             if(size.getWidth()<640||size.getHeight()<480||size.getWidth()>maxW||size.getHeight()>maxH)continue;
             for(MediaCodecInfo codec:codecs){
@@ -46,7 +46,8 @@ final class VideoRecording {
                     boolean surface=false;for(int format:caps.colorFormats)if(format==MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)surface=true;
                     MediaCodecInfo.VideoCapabilities video=caps.getVideoCapabilities();
                     if(!surface||video==null||!video.areSizeAndRateSupported(size.getWidth(),size.getHeight(),fps))continue;
-                    int target=video.getBitrateRange().clamp(VideoLimits.avcBitrate(size.getWidth(),size.getHeight(),fps,warm?0:quality));
+                    int target=VideoLimits.encodingBitrate(size.getWidth(),size.getHeight(),fps);
+                    if(!video.getBitrateRange().contains(target))continue;
                     return new EncoderChoice(size,target);
                 }catch(IllegalArgumentException ignored){}
             }
@@ -56,6 +57,7 @@ final class VideoRecording {
     final long maxBytes;
     final int maxDurationMs;
     private long startedAt;
+    volatile String stabilization="غير مدعوم";
     String savedSummary="—";
     static long availableBytes(){return new StatFs(Environment.getExternalStorageDirectory().getAbsolutePath()).getAvailableBytes();}
     long elapsedMs(){return started?android.os.SystemClock.elapsedRealtime()-startedAt:0;}
