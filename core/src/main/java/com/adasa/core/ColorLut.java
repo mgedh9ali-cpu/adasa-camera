@@ -9,6 +9,7 @@ public final class ColorLut {
     private static final int[] BASE=new int[256],FRACTION=new int[256];
     static{for(int i=0;i<256;i++){int p=i*(SIZE-1);BASE[i]=Math.min(SIZE-2,p/255);FRACTION[i]=p-BASE[i]*255;}}
     private final boolean identity;
+    private final float[] liveMatrix;
     private final byte[] rgb=new byte[SIZE*SIZE*SIZE*3];
     private ColorLut(ImageProfile profile){
         identity=profile==ImageProfile.NONE||profile==ImageProfile.DETAIL;
@@ -17,7 +18,35 @@ public final class ColorLut {
             int value=look(profile,p), i=index(r,g,b)*3;
             rgb[i]=(byte)(value>>>16);rgb[i+1]=(byte)(value>>>8);rgb[i+2]=(byte)value;
         }
+        liveMatrix=fitLiveMatrix();
     }
+    /** Fast affine approximation for the camera surface. Exact nonlinear LUT is retained for export. */
+    private float[] fitLiveMatrix(){
+        float[] matrix=new float[20];matrix[0]=matrix[6]=matrix[12]=matrix[18]=1;
+        if(identity)return matrix;
+        // Symmetric 5x5x5 midtone grid. Independent centered RGB terms make the regression diagonal.
+        int[] levels={32,80,128,176,224};double[] sums=new double[3];double[][] slopes=new double[3][3];
+        double variance=0;
+        for(int r:levels)for(int g:levels)for(int b:levels){
+            int p=0xff000000|r<<16|g<<8|b, mapped=apply(p,100);
+            int[] x={r-128,g-128,b-128};variance+=(double)x[0]*x[0];
+            for(int c=0;c<3;c++){int v=mapped>>>(16-c*8)&255;sums[c]+=v;for(int k=0;k<3;k++)slopes[c][k]+=v*x[k];}
+        }
+        for(int c=0;c<3;c++){
+            float offset=(float)(sums[c]/125);
+            for(int k=0;k<3;k++){float coefficient=(float)(slopes[c][k]/variance);matrix[c*5+k]=coefficient;offset-=128*coefficient;}
+            matrix[c*5+4]=offset;
+        }
+        return matrix;
+    }
+    public float[] liveMatrix(int strength){
+        float w=Math.max(0,Math.min(100,strength))/100f;float[] result=liveMatrix.clone();
+        for(int i=0;i<result.length;i++)result[i]=result[i]*w+((i==0||i==6||i==12||i==18)?1-w:0);
+        return result;
+    }
+    public static boolean active(ImageProfile profile,int strength){return profile!=null&&profile!=ImageProfile.NONE&&profile!=ImageProfile.DETAIL&&strength>0;}
+    /** A different look starts at a useful intensity even if the previous look was turned off. */
+    public static int selectionStrength(ImageProfile profile,int current){return active(profile,100)&&current<=0?85:Math.max(0,Math.min(100,current));}
     static int look(ImageProfile profile,int p){
         int r=p>>>16&255,g=p>>>8&255,b=p&255;
         float y=(54*r+183*g+19*b)/256f;
