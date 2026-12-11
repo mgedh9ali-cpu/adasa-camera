@@ -24,12 +24,34 @@ public final class ColorLut {
         float middle=Math.max(0,Math.min(1,Math.min((y-16)/55,(240-y)/55)));
         float rr=r,gg=g,bb=b;
         switch(profile){
-            case SOFT -> {float lift=8*middle*Math.max(0,1-y/160);rr+=lift+(r-y)*.10f*middle;gg+=lift+(g-y)*.10f*middle;bb+=lift+(b-y)*.10f*middle;}
+            case ULTRA_HD -> { // Mild local-look contrast; genuine detail is handled separately.
+                float contrast=(y-128)*.15f*middle;rr+=contrast;gg+=contrast;bb+=contrast;
+            }
+            case SMART_HDR -> { // Preview only: actual bracket fusion happens in the JPEG pipeline.
+                float lift=24*middle*Math.max(0,1-y/155),roll=13*middle*Math.max(0,(y-155)/100);
+                rr+=lift-roll;gg+=lift-roll;bb+=lift-roll;
+            }
+            case NATURAL_PORTRAIT -> {
+                float skin=r>=g&&g>=b&&r-g<85&&g-b<75?1f:.3f;
+                float lift=15*middle*skin;
+                rr+=lift;gg+=lift;bb+=lift;
+            }
+            case NIGHT_AI -> { // Protect near-black pixels rather than amplifying sensor noise.
+                float lift=22*middle*Math.max(0,1-y/170);rr+=lift;gg+=lift;bb+=lift;
+            }
+            case CINEMATIC -> {
+                float shadows=middle*Math.max(0,1-y/145),high=middle*Math.max(0,(y-110)/145);
+                float contrast=(y-128)*.23f*middle;
+                rr+=contrast-15*shadows+13*high;gg+=contrast+5*shadows+4*high;bb+=contrast+18*shadows-13*high;
+            }
+            case SOFT -> {float lift=15*middle*Math.max(0,1-y/160);rr+=lift+(r-y)*.15f*middle;gg+=lift+(g-y)*.15f*middle;bb+=lift+(b-y)*.15f*middle;}
             case WARM,COOL -> {
                 float skin=r>g&&g>b&&r-g<85&&g-b<65?.5f:1;
                 float k=middle*skin*(profile==ImageProfile.WARM?1:-1);
-                rr+=18*k;bb-=14*k;
+                rr+=26*k;bb-=22*k;
             }
+            case VIVID -> {rr+=.33f*(r-y)*middle;gg+=.33f*(g-y)*middle;bb+=.33f*(b-y)*middle;}
+            case NATURAL -> {rr+=.10f*(r-y)*middle;gg+=.10f*(g-y)*middle;bb+=.10f*(b-y)*middle;}
             case FILM -> {rr=film(r);gg=film(g);bb=film(b);}
             case DOCUMENT -> {rr=gg=bb=128+(y-128)*1.25f;}
             case NONE,DETAIL -> {return p;}
