@@ -9,7 +9,6 @@ public final class ColorLut {
     private static final int[] BASE=new int[256],FRACTION=new int[256];
     static{for(int i=0;i<256;i++){int p=i*(SIZE-1);BASE[i]=Math.min(SIZE-2,p/255);FRACTION[i]=p-BASE[i]*255;}}
     private final boolean identity;
-    private final float[] liveMatrix;
     private final byte[] rgb=new byte[SIZE*SIZE*SIZE*3];
     private ColorLut(ImageProfile profile){
         identity=profile==ImageProfile.NONE||profile==ImageProfile.DETAIL;
@@ -18,31 +17,6 @@ public final class ColorLut {
             int value=look(profile,p), i=index(r,g,b)*3;
             rgb[i]=(byte)(value>>>16);rgb[i+1]=(byte)(value>>>8);rgb[i+2]=(byte)value;
         }
-        liveMatrix=fitLiveMatrix();
-    }
-    /** Fast affine approximation for the camera surface. Exact nonlinear LUT is retained for export. */
-    private float[] fitLiveMatrix(){
-        float[] matrix=new float[20];matrix[0]=matrix[6]=matrix[12]=matrix[18]=1;
-        if(identity)return matrix;
-        // Symmetric 5x5x5 midtone grid. Independent centered RGB terms make the regression diagonal.
-        int[] levels={32,80,128,176,224};double[] sums=new double[3];double[][] slopes=new double[3][3];
-        double variance=0;
-        for(int r:levels)for(int g:levels)for(int b:levels){
-            int p=0xff000000|r<<16|g<<8|b, mapped=apply(p,100);
-            int[] x={r-128,g-128,b-128};variance+=(double)x[0]*x[0];
-            for(int c=0;c<3;c++){int v=mapped>>>(16-c*8)&255;sums[c]+=v;for(int k=0;k<3;k++)slopes[c][k]+=v*x[k];}
-        }
-        for(int c=0;c<3;c++){
-            float offset=(float)(sums[c]/125);
-            for(int k=0;k<3;k++){float coefficient=(float)(slopes[c][k]/variance);matrix[c*5+k]=coefficient;offset-=128*coefficient;}
-            matrix[c*5+4]=offset;
-        }
-        return matrix;
-    }
-    public float[] liveMatrix(int strength){
-        float w=Math.max(0,Math.min(100,strength))/100f;float[] result=liveMatrix.clone();
-        for(int i=0;i<result.length;i++)result[i]=result[i]*w+((i==0||i==6||i==12||i==18)?1-w:0);
-        return result;
     }
     public static boolean active(ImageProfile profile,int strength){return profile!=null&&profile!=ImageProfile.NONE&&profile!=ImageProfile.DETAIL&&strength>0;}
     /** A different look starts at a useful intensity even if the previous look was turned off. */
@@ -70,16 +44,16 @@ public final class ColorLut {
             }
             case CINEMATIC -> {
                 float shadows=middle*Math.max(0,1-y/145),high=middle*Math.max(0,(y-110)/145);
-                float contrast=(y-128)*.23f*middle;
-                rr+=contrast-15*shadows+13*high;gg+=contrast+5*shadows+4*high;bb+=contrast+18*shadows-13*high;
+                float contrast=(y-128)*.35f*middle;
+                rr+=contrast-15*shadows+13*high;gg+=contrast+5*shadows+4*high;bb+=contrast+25*shadows-13*high;
             }
             case SOFT -> {float lift=15*middle*Math.max(0,1-y/160);rr+=lift+(r-y)*.15f*middle;gg+=lift+(g-y)*.15f*middle;bb+=lift+(b-y)*.15f*middle;}
             case WARM,COOL -> {
                 float skin=r>g&&g>b&&r-g<85&&g-b<65?.5f:1;
                 float k=middle*skin*(profile==ImageProfile.WARM?1:-1);
-                rr+=26*k;bb-=22*k;
+                rr+=36*k;bb-=28*k;
             }
-            case VIVID -> {rr+=.33f*(r-y)*middle;gg+=.33f*(g-y)*middle;bb+=.33f*(b-y)*middle;}
+            case VIVID -> {rr+=.45f*(r-y)*middle;gg+=.45f*(g-y)*middle;bb+=.45f*(b-y)*middle;}
             case NATURAL -> {rr+=.10f*(r-y)*middle;gg+=.10f*(g-y)*middle;bb+=.10f*(b-y)*middle;}
             case FILM -> {rr=film(r);gg=film(g);bb=film(b);}
             case DOCUMENT -> {rr=gg=bb=128+(y-128)*1.25f;}
