@@ -23,7 +23,7 @@ public final class DeviceChecks extends Instrumentation {
         }
     }
     private void verifyPhotoStore() throws Exception{
-        Context c=getTargetContext();File sample=File.createTempFile("adasa-test-",".jpg",c.getCacheDir());Uri saved=null,filteredOriginal=null,filteredImproved=null;
+        Context c=getTargetContext();File sample=File.createTempFile("adasa-test-",".jpg",c.getCacheDir());Uri saved=null,filteredOriginal=null,filteredImproved=null,fallbackEdited=null;
         try{
             Bitmap bitmap=Bitmap.createBitmap(64,48,Bitmap.Config.ARGB_8888);
             try{bitmap.eraseColor(Color.rgb(38,42,46));try(OutputStream out=new FileOutputStream(sample)){if(!bitmap.compress(Bitmap.CompressFormat.JPEG,95,out))throw new IOException("encode");}}
@@ -62,7 +62,13 @@ public final class DeviceChecks extends Instrumentation {
                 if(input==null||input.read()<0)throw new AssertionError("original deleted");
                 try(InputStream edited=c.getContentResolver().openInputStream(filteredImproved)){if(edited==null)throw new AssertionError("filtered image missing");ExifInterface filteredExif=new ExifInterface(edited);if(filteredExif.getLatLong(new float[2]))throw new AssertionError("filtered GPS remains");}
             }
-
-        }finally{if(saved!=null)c.getContentResolver().delete(saved,null,null);if(filteredOriginal!=null)c.getContentResolver().delete(filteredOriginal,null,null);if(filteredImproved!=null)c.getContentResolver().delete(filteredImproved,null,null);sample.delete();}
+            PhotoStore.Result fallback=PhotoStore.ensureFilter(c,new PhotoStore.Result(filteredOriginal,null,"test skipped processing"),com.adasa.core.ImageProfile.MONO,100);
+            fallbackEdited=fallback.improved();
+            if(fallbackEdited==null||fallbackEdited.equals(filteredOriginal))throw new AssertionError("independent filter fallback missing");
+            Bitmap actual;
+            try(InputStream in=c.getContentResolver().openInputStream(fallbackEdited)){actual=android.graphics.BitmapFactory.decodeStream(in);}
+            if(actual==null)throw new AssertionError("fallback decode");
+            try{int pixel=actual.getPixel(actual.getWidth()/2,actual.getHeight()/2);if(Math.abs(Color.red(pixel)-Color.blue(pixel))>4)throw new AssertionError("fallback LUT not applied");}finally{actual.recycle();}
+        }finally{if(saved!=null)c.getContentResolver().delete(saved,null,null);if(filteredOriginal!=null)c.getContentResolver().delete(filteredOriginal,null,null);if(filteredImproved!=null)c.getContentResolver().delete(filteredImproved,null,null);if(fallbackEdited!=null)c.getContentResolver().delete(fallbackEdited,null,null);sample.delete();}
     }
 }
