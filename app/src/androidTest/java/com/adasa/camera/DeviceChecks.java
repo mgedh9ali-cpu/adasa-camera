@@ -40,7 +40,7 @@ public final class DeviceChecks extends Instrumentation {
             try(InputStream in=new FileInputStream(sample);ByteArrayOutputStream out=new ByteArrayOutputStream()){
                 byte[] buffer=new byte[8192];int n;while((n=in.read(buffer))!=-1)out.write(buffer,0,n);jpeg=out.toByteArray();
             }
-            PhotoStore.Result result=PhotoStore.save(c,jpeg,null,false,com.adasa.core.ImageProfile.NONE,true,0,uri->{});saved=result.original();
+            PhotoStore.Result result=PhotoStore.saveOriginal(c,jpeg,com.adasa.core.ImageProfile.NONE,0,uri->{});saved=result.original();
             if(saved==null||result.improved()!=null)throw new AssertionError("original missing or unexpected improvement");
             try(InputStream in=c.getContentResolver().openInputStream(saved)){
                 ExifInterface actual=new ExifInterface(in);
@@ -55,7 +55,7 @@ public final class DeviceChecks extends Instrumentation {
                 if(row==null||!row.moveToFirst()||row.getInt(0)!=0)throw new AssertionError("photo not published");
             }
             // Even the legacy keepOriginal=false argument must not remove the camera original.
-            PhotoStore.Result filtered=PhotoStore.save(c,jpeg,null,false,com.adasa.core.ImageProfile.WARM,false,0,uri->{});
+            PhotoStore.Result filtered=PhotoStore.saveOriginal(c,jpeg,com.adasa.core.ImageProfile.WARM,70,uri->{});
             filteredOriginal=filtered.original();filteredImproved=filtered.improved();
             if(filteredOriginal==null||filteredImproved==null||filteredOriginal.equals(filteredImproved))throw new AssertionError("separate filter original missing");
             try(InputStream input=c.getContentResolver().openInputStream(filteredOriginal)){
