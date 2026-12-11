@@ -203,6 +203,21 @@ public final class CoreChecks {
         check(java.util.Arrays.equals(AspectFrame.crop(3000,4000,2),new int[]{375,0,2250,4000}),"portrait 9:16");
         check(java.util.Arrays.equals(AspectFrame.crop(4000,3000,3),new int[]{0,115,4000,2769}),"landscape 13:9 crop");
         check(java.util.Arrays.equals(AspectFrame.crop(4000,3000,0),new int[]{0,0,4000,3000}),"native 4:3 preserved");
+        check(ColorLut.selectionStrength(ImageProfile.CINEMATIC,0)==85,"new filter recovers zero intensity");
+        check(ColorLut.selectionStrength(ImageProfile.NONE,0)==0,"original stays off");
+        check(ColorLut.selectionStrength(ImageProfile.WARM,34)==34,"nonzero intensity preserved");
+        int[] liveChart={0xff606060,0xff808080,0xff476dab,0xffba956f,0xff315b3c,0xffb44538};
+        for(ImageProfile look:ImageProfile.values()){
+            ColorLut lut=ColorLut.forProfile(look);float[] off=lut.liveMatrix(0),on=lut.liveMatrix(100);
+            int maximum=0;
+            for(int pixel:liveChart){
+                check(ImageProfile.applyMatrix(pixel,off)==pixel,"compatibility preview off "+look);
+                int liveResult=ImageProfile.applyMatrix(pixel,on);
+                for(int liveShift=0;liveShift<=16;liveShift+=8)maximum=Math.max(maximum,Math.abs((pixel>>>liveShift&255)-(liveResult>>>liveShift&255)));
+            }
+            check(ColorLut.active(look,100)?maximum>=3:maximum==0,"compatibility preview changes active look "+look);
+            check(!ColorLut.active(look,0),"zero strength doesn't apply "+look);
+        }
         // Original 17³ table, five looks, fixed atlas orientation and interpolation parity.
         int[] chart={0xff000000,0xffffffff,0xff808080,0xff734c39,0xffc28f70,0xff627a9d,0xff576c43,0xffd7c6a9,0xff2671b2,0xffb83529};
         for(ImageProfile profile:ImageProfile.values()){
