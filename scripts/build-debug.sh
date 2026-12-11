@@ -7,7 +7,7 @@ b="$ANDROID_HOME/build-tools/35.0.0"
 j="$ANDROID_HOME/platforms/android-36/android.jar"
 out="$(pwd)/app/build/manual"
 application_id="${ADASA_APPLICATION_ID:-com.adasa.camera}"
-apk_name="${ADASA_APK_NAME:-Adasa-0.3.1-alpha.apk}"
+apk_name="${ADASA_APK_NAME:-Adasa-0.5.0-alpha.apk}"
 [[ "$application_id" =~ ^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$ ]] || { echo "Invalid application ID"; exit 1; }
 [[ "$apk_name" =~ ^[A-Za-z0-9._-]+\.apk$ ]] || { echo "Invalid APK name"; exit 1; }
 mkdir -p "$out" 
@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 app_id, source, target = sys.argv[1:]
 xml = Path(source).read_text()
-xml = xml.replace('<manifest ', '<manifest android:versionCode="4" android:versionName="0.3.1-alpha" package="'+app_id+'" ', 1)
+xml = xml.replace('<manifest ', '<manifest android:versionCode="6" android:versionName="0.5.0-alpha" package="'+app_id+'" ', 1)
 xml = xml.replace('<uses-permission ', '<uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35"/>\n    <uses-permission ', 1)
 Path(target).write_text(xml)
 PYMANIFEST
