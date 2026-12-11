@@ -9,13 +9,13 @@ import java.io.*;
 import java.util.*;
 import java.util.function.Consumer;
 
-/** Four equal-exposure JPEGs, separate from exposure-bracket HDR and night mode. */
+/** Two to four equal-exposure JPEGs, separate from exposure-bracket HDR and night mode. */
 final class SmartBurstStore {
     record Frame(byte[] jpeg,CaptureMetadata metadata){}
     private record Aligned(Bitmap bitmap,int dx,int dy,boolean[] mask){}
     static PhotoStore.Result save(Context c,List<Frame> frames,ImageProfile profile,int strength,int sharp,float zoom,Consumer<Uri> originalReady)throws IOException{
         Frame reference=frames.get(0);
-        double best=-1;
+        double best=-1;boolean bestFocused=false;
         for(Frame f:frames){
             try{
                 BitmapFactory.Options opts=new BitmapFactory.Options();opts.inSampleSize=16;
@@ -23,15 +23,16 @@ final class SmartBurstStore {
                 if(sample==null)continue;
                 double score;
                 try{score=MultiFrameAverage.sharpness(PhotoStore.samplePixels(sample,128,128),128,128);}finally{sample.recycle();}
-                if(score>best){best=score;reference=f;}
+                boolean focused=f.metadata()!=null&&f.metadata().af()!=null&&(f.metadata().af()==2||f.metadata().af()==4);
+                if((focused&&!bestFocused)||(focused==bestFocused&&score>best)){best=score;reference=f;bestFocused=focused;}
             }catch(RuntimeException|OutOfMemoryError ignored){}
         }
         byte[] jpeg=reference.jpeg();
-        if(frames.size()!=4||!sameExposure(frames))return fallback(c,reference,profile,strength,sharp,zoom,frames.size(),"التعريض أو بيانات الإطارات غير متطابقة",originalReady);
+        if((frames.size()<2||frames.size()>4)||!sameExposure(frames))return fallback(c,reference,profile,strength,sharp,zoom,frames.size(),"التعريض أو بيانات الإطارات غير متطابقة",originalReady);
         BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;
         BitmapFactory.decodeByteArray(jpeg,0,jpeg.length,bounds);
         long count=(long)bounds.outWidth*bounds.outHeight;
-        if(!PhotoStore.thermalAllows(c)||!PhotoStore.hasBudget(c,count,4))return fallback(c,reference,profile,strength,sharp,zoom,4,"الذاكرة أو الحرارة لم تسمح بالدمج",originalReady);
+        if(!PhotoStore.thermalAllows(c)||!PhotoStore.hasBudget(c,count,frames.size()))return fallback(c,reference,profile,strength,sharp,zoom,frames.size(),"الذاكرة أو الحرارة لم تسمح بالدمج",originalReady);
         String name="ADASA_"+System.currentTimeMillis()+"_"+UUID.randomUUID().toString().substring(0,6);
         int orientation=orientation(jpeg);
         Uri original=PhotoStore.write(c,name+"_original.jpg",out->JpegPrivacy.write(jpeg,out,orientation));
@@ -98,18 +99,23 @@ final class SmartBurstStore {
                     if(movingPixel){motionPixels++;n=0;}
                     for(int k=0;k<n;k++)contributions[accepted[k]]++;
                     int merged=MultiFrameAverage.average(p,values,n);
+                    // Preserve fine writing/texture when small registration errors would soften an edge.
+                    if(n>0&&x>0&&x+1<w){
+                        int gradient=Math.abs(FastTone.luma(p)-FastTone.luma(pixels[i+1]));
+                        if(gradient>24)merged=PhotoPipeline.mix(p,merged,40);
+                    }
                     pixels[i]=lut.apply(tone.active()?tone.apply(merged):merged,strength);
                 }
                 ref.setPixels(pixels,0,w,0,y,w,rows);
             }
             int merged=1;for(long n:contributions)if(n>0)merged++;
             boolean motion=motionPixels>0;
-            boolean risky=motion||merged<4||frames.stream().anyMatch(f->CaptureMetadata.sharpeningRisk(f.jpeg(),f.metadata(),zoom));
-            int applied=PhotoPipeline.sharpeningStrength(sharp,false,strength,risky,merged>1,profile==ImageProfile.DOCUMENT);
+            boolean risky=motion||merged<frames.size()||frames.stream().anyMatch(f->CaptureMetadata.sharpeningRisk(f.jpeg(),f.metadata(),zoom));
+            int applied=PhotoPipeline.sharpeningStrength(sharp,false,strength,risky,true,profile==ImageProfile.DOCUMENT);
             PhotoStore.sharpenRows(ref,applied);
             Uri edited=PhotoStore.writeEnhanced(c,name+".jpg",ref,jpeg);
-            return new PhotoStore.Result(original,edited,(merged==1?"حُفظ إطار واحد من 4؛ ":"")+"4 إطارات، دُمج "+merged+"، رُفض "+(4-merged)+" (محاذاة/حركة)، "+(strength==0||profile==ImageProfile.NONE?"بدون مظهر":profile.label+" "+strength+"%")+(motion?"؛ استُبقي المرجع في مناطق الحركة":""));
-        }catch(Exception|OutOfMemoryError e){return new PhotoStore.Result(original,null,"حُفظ إطار واحد من 4؛ تعذر الدمج أو تجاوزت المعالجة الميزانية");}
+            return new PhotoStore.Result(original,edited,(merged==1?"حُفظ إطار واحد من "+frames.size()+"؛ ":"")+frames.size()+" إطارات، دُمج "+merged+"، رُفض "+(frames.size()-merged)+" (محاذاة/حركة)، "+(strength==0||profile==ImageProfile.NONE?"بدون مظهر":profile.label+" "+strength+"%")+(motion?"؛ استُبقي المرجع في مناطق الحركة":""));
+        }catch(Exception|OutOfMemoryError e){return new PhotoStore.Result(original,null,"حُفظ إطار واحد من "+frames.size()+"؛ تعذر الدمج أو تجاوزت المعالجة الميزانية");}
         finally{for(Aligned a:aligned)a.bitmap().recycle();if(ref!=null)ref.recycle();}
     }
     private static int orientation(byte[] jpeg)throws IOException{return new ExifInterface(new ByteArrayInputStream(jpeg)).getAttributeInt(ExifInterface.TAG_ORIENTATION,ExifInterface.ORIENTATION_NORMAL);}
