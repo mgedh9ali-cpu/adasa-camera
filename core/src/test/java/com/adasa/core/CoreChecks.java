@@ -24,6 +24,20 @@ public final class CoreChecks {
         result=BurstFusion.merge(a,new float[][]{b2},w,h,1,0.08f);
         check(Math.abs(result[25]-(a[25]+b2[25])/2)<0.00001,"consistent pixels average");
         try {BurstFusion.align(a,b,w,h,17);throw new AssertionError("invalid radius accepted");}catch(IllegalArgumentException expected){check(true,"limits enforced");}
+        check(CaptureTiming.smartFrameCount(0,CaptureTiming.Mode.BALANCED,586,8_001_000)==2,"adaptive moderate ISO uses two frames");
+        check(CaptureTiming.smartFrameCount(0,CaptureTiming.Mode.BALANCED,100,8_000_000)==1,"bright scene avoids burst");
+        check(CaptureTiming.smartFrameCount(0,CaptureTiming.Mode.QUALITY,1000,10_000_000)==4,"quality can use four frames");
+        check(CaptureTiming.smartFrameCount(4,CaptureTiming.Mode.FAST,1000,10_000_000)==1,"speed overrides explicit burst");
+        check(CaptureTiming.smartFrameCount(4,CaptureTiming.Mode.BALANCED,586,8_000_000)==4,"explicit burst preserved");
+        check(java.util.Arrays.stream(ImageProfile.values()).filter(ImageProfile::primary).count()==5,"five primary presets");
+        check(ImageProfile.SMART_HDR.requestsHdr()&&!ImageProfile.SMART_HDR.requestsNight(),"HDR preset requests exposure bracket");
+        check(ImageProfile.NIGHT_AI.requestsNight()&&!ImageProfile.NIGHT_AI.requestsHdr(),"night preset requests night burst");
+        check(ImageProfile.ULTRA_HD.requestsDetail()&&ImageProfile.ULTRA_HD.captureMode(CaptureTiming.Mode.FAST)==CaptureTiming.Mode.QUALITY,"Ultra HD requests high quality");
+        check(ImageProfile.NATURAL_PORTRAIT.captureMode(CaptureTiming.Mode.BALANCED)==CaptureTiming.Mode.BALANCED,"portrait respects configured pace");
+        check(ImageProfile.CINEMATIC.captureMode(CaptureTiming.Mode.FAST)==CaptureTiming.Mode.FAST,"cinematic does not force burst");
+        check(ColorLut.forProfile(ImageProfile.NATURAL_PORTRAIT).apply(0xffc28f70,100)!=0xffc28f70,"portrait tone is not identity");
+        check(ColorLut.forProfile(ImageProfile.CINEMATIC).apply(0xff46576b,100)!=0xff46576b,"cinematic tone is not identity");
+        check(ColorLut.forProfile(ImageProfile.NIGHT_AI).apply(0xff000000,100)==0xff000000,"night preset protects black");
         check(!CaptureTiming.focusReady(true,false,200),"wait for AF");
         check(CaptureTiming.focusReady(true,true,200),"AF lock advances capture");
         check(CaptureTiming.focusReady(false,false,0),"fixed or unknown AF fallback");
@@ -185,6 +199,10 @@ public final class CoreChecks {
         check(profileTimings.summary().count()==0,"empty performance samples");
         for(int i=1;i<=110;i++)profileTimings.add(i);
         check(profileTimings.summary().count()==100&&profileTimings.summary().p50()==60&&profileTimings.summary().p95()==105&&profileTimings.summary().max()==110,"bounded p50/p95 performance samples");
+        check(java.util.Arrays.equals(AspectFrame.crop(4000,3000,1),new int[]{500,0,3000,3000}),"square crop centered");
+        check(java.util.Arrays.equals(AspectFrame.crop(3000,4000,2),new int[]{375,0,2250,4000}),"portrait 9:16");
+        check(java.util.Arrays.equals(AspectFrame.crop(4000,3000,3),new int[]{0,115,4000,2769}),"landscape 13:9 crop");
+        check(java.util.Arrays.equals(AspectFrame.crop(4000,3000,0),new int[]{0,0,4000,3000}),"native 4:3 preserved");
         // Original 17³ table, five looks, fixed atlas orientation and interpolation parity.
         int[] chart={0xff000000,0xffffffff,0xff808080,0xff734c39,0xffc28f70,0xff627a9d,0xff576c43,0xffd7c6a9,0xff2671b2,0xffb83529};
         for(ImageProfile profile:ImageProfile.values()){
