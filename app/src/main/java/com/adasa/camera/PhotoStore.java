@@ -149,11 +149,34 @@ final class PhotoStore {
             if(changedColor==0&&changedFusion==0&&sharpened==0&&!selectedSecond)
                 return new Result(original,null,"حُفظ الأصل؛ لم يلزم تحسين");
             // Encode straight into a pending MediaStore item; avoid a second full JPEG copy.
-            Uri improved=writeEnhanced(c,name+".jpg",bitmap,metadataSource);
+            Uri improved=writeEnhanced(c,name+(ColorLut.active(profile,strength)?"_filtered.jpg":"_enhanced.jpg"),bitmap,metadataSource);
             return new Result(original,improved,(fused?(hdr!=null?"حُفظت نتيجة حماية الإضاءة والأصل":"حُفظت نتيجة الدمج والأصل"):selectedSecond?"حُفظ الأصل واللقطة الأوضح":wantsFusion?"حُفظ الأصل والتحسين الفردي دون دمج":"حُفظ الأصل والنسخة المحسّنة")
                 +"؛ "+captured+" إطارات، دُمج "+(fused?2:1)+"، "+(strength==0||profile==ImageProfile.NONE?"بدون مظهر":profile.label+" "+strength+"%"));
         }catch(Exception|OutOfMemoryError e){return new Result(original,null,"حُفظ الأصل؛ تعذر التحسين");}
         finally{if(bitmap!=null)bitmap.recycle();if(extra!=null)extra.recycle();}
+    }
+    /** Retry only the requested color look, independently of burst/analysis/sharpening. Never overwrite the original. */
+    static Result ensureFilter(Context c,Result saved,ImageProfile profile,int strength){
+        if(!ColorLut.active(profile,strength)||saved.improved()!=null)return saved;
+        Bitmap image=null;
+        try{
+            int[] size={0,0};
+            image=ImageDecoder.decodeBitmap(ImageDecoder.createSource(c.getContentResolver(),saved.original()),(decoder,info,source)->{
+                int w=info.getSize().getWidth(),h=info.getSize().getHeight();size[0]=w;size[1]=h;
+                // Full resolution first; explicitly report a reduced copy if the available heap requires it.
+                while(!hasBudget(c,(long)w*h,1)&&(w>640||h>640)){w=Math.max(1,w/2);h=Math.max(1,h/2);}
+                if(!hasBudget(c,(long)w*h,1))throw new IllegalArgumentException("filter budget");
+                decoder.setTargetSize(w,h);decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);decoder.setMutableRequired(true);
+                decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB));
+            });
+            int w=image.getWidth(),h=image.getHeight();int[] row=new int[w];ColorLut lut=ColorLut.forProfile(profile);
+            for(int y=0;y<h;y++){image.getPixels(row,0,w,0,y,w,1);for(int x=0;x<w;x++)row[x]=lut.apply(row[x],strength);image.setPixels(row,0,w,0,y,w,1);}
+            Bitmap output=image;
+            Uri edited=write(c,"ADASA_"+UUID.randomUUID()+"_filtered.jpg",stream->{if(!output.compress(Bitmap.CompressFormat.JPEG,96,stream))throw new IOException("encode");});
+            boolean reduced=(long)w*h<(long)size[0]*size[1];
+            return new Result(saved.original(),edited,saved.status()+"؛ تم تطبيق الفلتر مستقلاً"+(reduced?" بدقة أقل ("+w+"×"+h+")":""));
+        }catch(Exception|OutOfMemoryError error){return new Result(saved.original(),null,saved.status()+"؛ تعذر تطبيق الفلتر — الأصل محفوظ");}
+        finally{if(image!=null)image.recycle();}
     }
     static long sharpenRows(Bitmap image,int strength){
         int w=image.getWidth(),h=image.getHeight();if(strength<=0||w<3||h<3)return 0;
