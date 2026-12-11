@@ -20,17 +20,18 @@ final class PhotoEditor {
         });
     }
     static Bitmap render(Bitmap image,boolean auto,ImageProfile look,int strength,int exposure,int contrast,int saturation,int aspect){
-        auto=QualityPolicy.enhance(auto);
+        auto=QualityPolicy.enhance(auto)&&!ColorLut.active(look,strength);
         int w=image.getWidth(),h=image.getHeight();int[] row=new int[w];
         FastTone tone=null;
         if(auto){int[] hist=new int[256];for(int y=0;y<h;y+=Math.max(1,h/128)){image.getPixels(row,0,w,0,y,w,1);for(int x=0;x<w;x+=Math.max(1,w/128))hist[FastTone.luma(row[x])]++;}tone=new FastTone(hist);}
-        ColorLut lut=ColorLut.forProfile(look);
-        for(int y=0;y<h;y++){
+        boolean color=ColorLut.active(look,strength),manual=exposure!=0||contrast!=0||saturation!=0;
+        ColorLut lut=color?ColorLut.forProfile(look):null;
+        if(auto||color||manual)for(int y=0;y<h;y++){
             image.getPixels(row,0,w,0,y,w,1);
             for(int x=0;x<w;x++){
                 int p=row[x];if(tone!=null)p=tone.apply(p);
-                p=lut.apply(p,strength);
-                if(exposure!=0||contrast!=0||saturation!=0)p=adjust(p,exposure,contrast,saturation);
+                if(lut!=null)p=lut.apply(p,strength);
+                if(manual)p=adjust(p,exposure,contrast,saturation);
                 row[x]=p;
             }
             image.setPixels(row,0,w,0,y,w,1);

@@ -17,8 +17,8 @@ public enum ImageProfile {
     }
     public String explanation(){
         return switch(this){
-            case NATURAL_PORTRAIT -> "درجات بشرة وإضاءة طبيعية دون تنعيم الملامح.";
-            case CINEMATIC -> "تدرج ألوان سينمائي وظلال باردة وإضاءة دافئة.";
+            case NATURAL_PORTRAIT -> "تشبع طبيعي محافظ على درجات البشرة دون تنعيم الملامح.";
+            case CINEMATIC -> "تباين وتدرج دافئ سينمائي دون دمج إجباري.";
             default -> "مظهر لوني مستقل؛ لا يغيّر العدسة أو دقة الصورة أو وضع التصوير.";
         };
     }

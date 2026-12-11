@@ -39,7 +39,9 @@ final class PhotoStore {
         int orientation=new ExifInterface(new ByteArrayInputStream(jpeg)).getAttributeInt(ExifInterface.TAG_ORIENTATION,ExifInterface.ORIENTATION_NORMAL);
         Uri original=write(c,name+"_original.jpg",out->JpegPrivacy.write(jpeg,out,orientation));
         originalReady.accept(original);
-        if(strength<=0)profile=ImageProfile.NONE;
+        final boolean applyProfile=ColorLut.active(profile,strength);
+        if(applyProfile){enhance=false;sharpening=0;}
+        else if(profile!=ImageProfile.DETAIL||strength<=0)profile=ImageProfile.NONE;
         if(!enhance&&profile==ImageProfile.NONE&&second==null&&third==null&&sharpening<2)return new Result(original,null,"تم حفظ إطار واحد، بدون معالجة");
         Bitmap bitmap=null,extra=null;
         try{
@@ -49,19 +51,22 @@ final class PhotoStore {
             BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;BitmapFactory.decodeByteArray(jpeg,0,jpeg.length,bounds);
             long pixelCount=(long)bounds.outWidth*bounds.outHeight;
             if(bounds.outWidth<=0||bounds.outHeight<=0||pixelCount>ProcessingBudget.MAX_PIXELS)return new Result(original,null,"حُفظ الأصل؛ الدقة تتجاوز حد المعالجة");
-            if(!hasBudget(c,pixelCount/64+1,1))return new Result(original,null,"حُفظ الأصل؛ ذاكرة التحليل محدودة");
-            // Analyze a small decode first; normal well-exposed images never need a full decode.
-            BitmapFactory.Options sample=new BitmapFactory.Options();sample.inSampleSize=8;
-            Bitmap small=BitmapFactory.decodeByteArray(jpeg,0,jpeg.length,sample);
-            if(small==null)return new Result(original,null,"حُفظ الأصل؛ تعذر التحليل");
-            int[] hist=new int[256];try{
-                int[] row=new int[small.getWidth()];
-                for(int y=small.getHeight()/20;y<small.getHeight()-small.getHeight()/20;y+=2){
-                    small.getPixels(row,0,row.length,0,y,row.length,1);
-                    for(int x=row.length/20;x<row.length-row.length/20;x+=2)hist[FastTone.luma(row[x])]++;
-                }
-            }finally{small.recycle();}
-            FastTone tone=new FastTone(hist);
+            FastTone tone=null;
+            if(enhance){
+                if(!hasBudget(c,pixelCount/64+1,1))return new Result(original,null,"حُفظ الأصل؛ ذاكرة التحليل محدودة");
+                // Analyze a small decode first; normal well-exposed images never need a full decode.
+                BitmapFactory.Options sample=new BitmapFactory.Options();sample.inSampleSize=8;
+                Bitmap small=BitmapFactory.decodeByteArray(jpeg,0,jpeg.length,sample);
+                if(small==null)return new Result(original,null,"حُفظ الأصل؛ تعذر التحليل");
+                int[] hist=new int[256];try{
+                    int[] row=new int[small.getWidth()];
+                    for(int y=small.getHeight()/20;y<small.getHeight()-small.getHeight()/20;y+=2){
+                        small.getPixels(row,0,row.length,0,y,row.length,1);
+                        for(int x=row.length/20;x<row.length-row.length/20;x+=2)hist[FastTone.luma(row[x])]++;
+                    }
+                }finally{small.recycle();}
+                tone=new FastTone(hist);
+            }
             // A third compressed candidate is considered only when it is safe to decode a tiny preview.
             // Select the better aligned candidate without allocating three full-resolution bitmaps.
             if(third!=null&&hdrRatio==0&&thermalAllows(c)&&hasBudget(c,pixelCount/64+1,1)){
@@ -116,7 +121,7 @@ final class PhotoStore {
             }
             if((!enhance||!tone.active())&&!fused&&!selectedSecond&&profile==ImageProfile.NONE&&sharpening<2&&!(enhance&&sharpening==1&&!risky))return new Result(original,null,canFuse?"حُفظ الأصل؛ لم يتطابق الإطار الإضافي":"حُفظ الأصل؛ تخطي الدمج بسبب الذاكرة أو الحرارة أو اختلاف الدقة");
             // Bulk strip IO and integer LUT replace per-pixel Bitmap.getPixel/double operations.
-            long changedFusion=0,changedColor=0;boolean applyTone=enhance&&tone.active(),applyProfile=profile!=ImageProfile.NONE&&profile!=ImageProfile.DETAIL;
+            long changedFusion=0,changedColor=0;boolean applyTone=enhance&&tone.active();
             ColorLut lut=applyProfile?ColorLut.forProfile(profile):null;
             final int strip=24;int[] pixels=new int[w*strip],other=fused?new int[w*strip]:null;
             for(int y=0;y<h;y+=strip){
@@ -151,7 +156,7 @@ final class PhotoStore {
             // Encode straight into a pending MediaStore item; avoid a second full JPEG copy.
             Uri improved=writeEnhanced(c,name+(ColorLut.active(profile,strength)?"_filtered.jpg":"_enhanced.jpg"),bitmap,metadataSource);
             return new Result(original,improved,(fused?(hdr!=null?"حُفظت نتيجة حماية الإضاءة والأصل":"حُفظت نتيجة الدمج والأصل"):selectedSecond?"حُفظ الأصل واللقطة الأوضح":wantsFusion?"حُفظ الأصل والتحسين الفردي دون دمج":"حُفظ الأصل والنسخة المحسّنة")
-                +"؛ "+captured+" إطارات، دُمج "+(fused?2:1)+"، "+(strength==0||profile==ImageProfile.NONE?"بدون مظهر":profile.label+" "+strength+"%"));
+                +"؛ "+captured+" إطارات، دُمج "+(fused?2:1)+"، "+(!applyProfile?"بدون مظهر":profile.label+" "+strength+"%"));
         }catch(Exception|OutOfMemoryError e){return new Result(original,null,"حُفظ الأصل؛ تعذر التحسين");}
         finally{if(bitmap!=null)bitmap.recycle();if(extra!=null)extra.recycle();}
     }
@@ -173,8 +178,13 @@ final class PhotoStore {
                 decoder.setTargetSize(w,h);decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);decoder.setMutableRequired(true);
                 decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB));
             });
-            int w=image.getWidth(),h=image.getHeight();int[] row=new int[w];ColorLut lut=ColorLut.forProfile(profile);
-            for(int y=0;y<h;y++){image.getPixels(row,0,w,0,y,w,1);for(int x=0;x<w;x++)row[x]=lut.apply(row[x],strength);image.setPixels(row,0,w,0,y,w,1);}
+            int w=image.getWidth(),h=image.getHeight(),strip=Math.min(24,h);int[] pixels=new int[w*strip];ColorLut lut=ColorLut.forProfile(profile);
+            for(int y=0;y<h;y+=strip){
+                int rows=Math.min(strip,h-y),count=w*rows;
+                image.getPixels(pixels,0,w,0,y,w,rows);
+                for(int i=0;i<count;i++)pixels[i]=lut.apply(pixels[i],strength);
+                image.setPixels(pixels,0,w,0,y,w,rows);
+            }
             Bitmap output=image;
             Uri edited=write(c,"ADASA_"+UUID.randomUUID()+"_filtered.jpg",stream->{if(!output.compress(Bitmap.CompressFormat.JPEG,96,stream))throw new IOException("encode");});
             return new Result(saved.original(),edited,saved.status()+"؛ تم تطبيق الفلتر بالدقة الأصلية");

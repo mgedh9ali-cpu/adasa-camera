@@ -2,6 +2,7 @@ package com.adasa.camera;
 
 import android.Manifest;
 import com.adasa.core.CaptureTiming;
+import com.adasa.core.ColorLut;
 import com.adasa.core.PreviewGeometry;
 import android.hardware.display.DisplayManager;
 import com.adasa.core.ImageProfile;
@@ -58,7 +59,7 @@ public final class MainActivity extends Activity {
     private volatile boolean keepOriginal=true, haptics=true, manual=false, manualSupported=false;
     private volatile CaptureTiming.Mode captureMode=CaptureTiming.Mode.QUALITY;
     private CaptureTiming.Mode shotMode=CaptureTiming.Mode.BALANCED;
-    private volatile int filterStrength=70,sharpening=0;
+    private volatile int filterStrength=ColorLut.DEFAULT_STRENGTH,sharpening=0;
     private int shotStrength,shotSharpening;
     private TextView lockButton;
     private LinearLayout topBar;
@@ -120,8 +121,9 @@ public final class MainActivity extends Activity {
     private boolean tapActive=false;
     private volatile float zoomMax=1;
     private Rect cropRegion;
-    private ImageView thumbnail;
-    private int filterPreviewGeneration;
+    private ImageView thumbnail,filteredReview;
+    private int reviewGeneration;
+    private volatile int filterPreviewGeneration;
     private SeekBar exposure;
     private TextView normalMode;
     private View galleryControl;
@@ -132,6 +134,7 @@ public final class MainActivity extends Activity {
     private final AtomicBoolean busy=new AtomicBoolean();
     private final AtomicInteger pendingSaves=new AtomicInteger();
     private final ExecutorService thumbnails=Executors.newSingleThreadExecutor();
+    private final ExecutorService filterPreviewWorker=Executors.newSingleThreadExecutor();
     private volatile boolean captureSlot=false;
     private static final int QUEUE_LIMIT=2;
     private volatile boolean nightEnabled=false, burstSupported=false, fastResolution=false;
@@ -223,7 +226,7 @@ public final class MainActivity extends Activity {
         haptics=settings.getBoolean("haptics",true);
         captureMode=CaptureTiming.Mode.QUALITY;
         smartFrames=1;
-        filterStrength=Math.max(0,Math.min(100,settings.getInt("filterStrength",70)));
+        filterStrength=Math.max(0,Math.min(100,settings.getInt("filterStrength",ColorLut.DEFAULT_STRENGTH)));
         previewLutEnabled=true;sunMode=settings.getBoolean("sunMode",false);shutterSoundEnabled=settings.getBoolean("shutterSound",false);videoQuality=Math.max(0,Math.min(1,settings.getInt("videoQuality",1)));zebraEnabled=settings.getBoolean("zebra",false);levelEnabled=settings.getBoolean("levelEnabled",false);reduceMotion=settings.getBoolean("reduceMotion",false);
         sharpening=0;
         whiteBalance=settings.getInt("whiteBalance",CaptureRequest.CONTROL_AWB_MODE_AUTO);
@@ -331,6 +334,13 @@ public final class MainActivity extends Activity {
             public void onProgressChanged(SeekBar b,int v,boolean user){if(user)setZoom((float)Math.pow(Math.max(1,zoomMax),v/100.0));}
         });
         FrameLayout.LayoutParams zp=new FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);stage.addView(zoomStrip,zp);
+        filteredReview=new ImageView(this);filteredReview.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        filteredReview.setBackground(pill(0xff191513,12,GOLD));filteredReview.setPadding(dp(3),dp(3),dp(3),dp(3));
+        filteredReview.setClipToOutline(true);filteredReview.setVisibility(View.GONE);
+        filteredReview.setContentDescription("نتيجة الفلتر المحفوظة؛ اضغط لعرضها بالحجم الكامل");
+        filteredReview.setOnClickListener(v->{hideFilteredReview();openLast();});
+        FrameLayout.LayoutParams reviewParams=new FrameLayout.LayoutParams(dp(124),dp(156),Gravity.BOTTOM|Gravity.END);
+        reviewParams.bottomMargin=dp(56);reviewParams.setMarginEnd(dp(12));stage.addView(filteredReview,reviewParams);
         stage.addOnLayoutChangeListener((v,l,t,r,bottom,ol,ot,or,ob)->layoutFrame());
         root.addView(stage,wide?new LinearLayout.LayoutParams(0,-1,1):new LinearLayout.LayoutParams(-1,0,1));
         smart=button("واضح",this::showEnhancement);
@@ -407,10 +417,10 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onResume(){super.onResume();getSystemService(DisplayManager.class).registerDisplayListener(displayListener,new Handler(Looper.getMainLooper()));if(orientationListener!=null&&orientationListener.canDetectOrientation())orientationListener.enable();active=true;if(levelGuide!=null)levelGuide.start(levelEnabled&&!reduceMotion);if(cameraThread==null){cameraThread=new HandlerThread("adasa-camera");cameraThread.start();cam=new Handler(cameraThread.getLooper());}restart();}
     @Override protected void onPause(){
-        getSystemService(DisplayManager.class).unregisterDisplayListener(displayListener);active=false;timerPending=false;stopVoice();if(levelGuide!=null)levelGuide.stop();if(orientationListener!=null)orientationListener.disable();stopCamera();
+        getSystemService(DisplayManager.class).unregisterDisplayListener(displayListener);active=false;timerPending=false;hideFilteredReview();stopVoice();if(levelGuide!=null)levelGuide.stop();if(orientationListener!=null)orientationListener.disable();stopCamera();
         super.onPause();
     }
-    @Override protected void onDestroy(){if(shutterSound!=null){shutterSound.release();shutterSound=null;}thumbnails.shutdown();HandlerThread thread=cameraThread;Handler h=cam;if(thread!=null&&h!=null){h.post(()->{closeResources();processor.shutdown();thread.quitSafely();});}else processor.shutdown();super.onDestroy();}
+    @Override protected void onDestroy(){if(shutterSound!=null){shutterSound.release();shutterSound=null;}filterPreviewGeneration++;filterPreviewWorker.shutdown();thumbnails.shutdown();HandlerThread thread=cameraThread;Handler h=cam;if(thread!=null&&h!=null){h.post(()->{closeResources();processor.shutdown();thread.quitSafely();});}else processor.shutdown();super.onDestroy();}
     @Override public void onRequestPermissionsResult(int r,String[] p,int[] g){super.onRequestPermissionsResult(r,p,g);if(r==7){if(g.length>0)getSharedPreferences("camera",MODE_PRIVATE).edit().putBoolean("cameraPermissionAsked",true).apply();if(g.length>0&&g[0]==PackageManager.PERMISSION_GRANTED)restart();else message("يلزم إذن الكاميرا — اضغط هنا للمتابعة");}else if(r==9){if(g.length>0&&g[0]==PackageManager.PERMISSION_GRANTED)message("تم منح إذن الصوت؛ افتح الالتقاط الصوتي مجددًا");else message("لم يُمنح إذن الميكروفون");}else if(r==8){message(g.length>0&&g[0]==PackageManager.PERMISSION_GRANTED?"تم منح إذن الصوت؛ اضغط التسجيل":"رفض إذن الصوت؛ أوقف الصوت من الإعدادات لتسجيل صامت");}}
     private void retryCamera(){
         if(busy.get()||ready||!active)return;
@@ -676,6 +686,7 @@ public final class MainActivity extends Activity {
         }
     }
     private void triggerPhoto(){
+        hideFilteredReview();
         if(rawMode&&rawPrivacyBlocked){message("RAW معطل لعدم ضمان خصوصية الموقع");return;}
         if(videoMode){
             if(recording){cam.post(()->stopVideo(true));return;}
@@ -797,10 +808,16 @@ public final class MainActivity extends Activity {
         try{latestMeter=0;if(tapActive||meterLocked){resetTapRegions();focusToken++;}applyAuto(request);currentPreviewRequest=request.build();session.setRepeatingRequest(currentPreviewRequest,meterCallback,cam);}
         catch(Exception e){message("تعذر ضبط الكاميرا");}
     }
+    private boolean reserveSaveSlot(){
+        int n=pendingSaves.get();
+        while(n<QUEUE_LIMIT){if(pendingSaves.compareAndSet(n,n+1))return true;n=pendingSaves.get();}
+        return false;
+    }
     private void takePhoto(){
-        if(!ready||cam==null||pendingSaves.get()>=QUEUE_LIMIT||!busy.compareAndSet(false,true))return;
+        if(!ready||cam==null||!busy.compareAndSet(false,true))return;
+        if(!reserveSaveSlot()){busy.set(false);updateControls();return;}
         long pressed=SystemClock.elapsedRealtime();
-        pendingSaves.incrementAndGet();captureSlot=true;
+        captureSlot=true;
         updateControls();message("التقاط…");int token=generation;
         shotAspect=aspect;shotHdrRequested=false;shotNightRequested=false;shotEnhance=com.adasa.core.QualityPolicy.enhance(enhance);shotMetricProfile=metricMode();shotProfile=profile;shotKeepOriginal=true;shotStrength=filterStrength;shotSharpening=com.adasa.core.QualityPolicy.sharpening(enhance);shotLut=true;CaptureTiming.Mode requestedMode=effectiveCaptureMode();boolean requestNight=false;int degrees=deviceDegrees;
         if(haptics)shutter.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
@@ -1085,13 +1102,13 @@ public final class MainActivity extends Activity {
                     PhotoStore.saveOriginal(getApplicationContext(),bytes,useProfile,strength,u->{});
                 if(useEnhancer&&burst.isEmpty()&&!fallback.isEmpty())saved=new PhotoStore.Result(saved.original(),saved.improved(),"حُفظ إطار واحد؛ "+fallback+" — "+saved.status());
                 Uri finalUri=saved.improved()!=null?saved.improved():saved.original();
-                remember(saved.original(),finalUri);PhotoRecipes.remember(getApplicationContext(),saved.original(),saved.improved(),useProfile,strength,useEnhancer,sharp,hdrRatio);
+                remember(saved.original(),finalUri,filterRequested&&saved.improved()!=null&&!saved.status().contains("تعذر تطبيق الفلتر"));PhotoRecipes.remember(getApplicationContext(),saved.original(),saved.improved(),useProfile,strength,useEnhancer&&!filterRequested,filterRequested?0:sharp,hdrRatio);
                 try(android.database.Cursor metadata=getContentResolver().query(finalUri,new String[]{MediaStore.Images.Media.WIDTH,MediaStore.Images.Media.HEIGHT,MediaStore.Images.Media.SIZE},null,null,null)){
                     if(metadata!=null&&metadata.moveToFirst())lastPhotoFile=metadata.getInt(0)+"×"+metadata.getInt(1)+" / "+metadata.getLong(2)+" bytes";else lastPhotoFile="غير متاح";
                 }catch(Exception ignored){lastPhotoFile="غير متاح";}
                 result=(filterRequested&&saved.improved()!=null&&!saved.status().contains("تعذر تطبيق الفلتر")?"تم تطبيق الفلتر • ":"")+saved.status();savedOk=true;
                 try{
-                    String details=CaptureMetadata.describe(bytes,actual,mode,ev,shotZoom,strength,sharp)+(burst.isEmpty()?"":" / إعدادات أول إطار (المرجع يختار لاحقًا)");
+                    String details=CaptureMetadata.describe(bytes,actual,mode,ev,shotZoom,strength,filterRequested?0:sharp)+(burst.isEmpty()?"":" / إعدادات أول إطار (المرجع يختار لاحقًا)");
                     logCapture(details+" / ZSL requested: "+zslRequested+" / "+lastPhotoFile+" / "+saved.status()+(frameDetails.isEmpty()?"":" / بيانات إطارات الالتقاط: "+frameDetails));
                     if(CaptureMetadata.motionRisk(bytes,actual,shotZoom))result+="؛ انتبه لاحتمال اهتزاز اليد";
                 }catch(Exception|OutOfMemoryError ignored){}
@@ -1111,15 +1128,33 @@ public final class MainActivity extends Activity {
             recent.put(details);prefs.edit().putString("lastCaptureDetails",details).putString("captureHistory",recent.toString()).apply();
         }catch(Exception ignored){}
     }
-    private void remember(Uri original,Uri result){
+    private void remember(Uri original,Uri result){remember(original,result,false);}
+    private void remember(Uri original,Uri result,boolean reviewFilter){
         lastOriginal=original;lastPhoto=result;getSharedPreferences("photos",MODE_PRIVATE).edit().putString("last",result.toString()).putString("original",original.toString()).apply();
-        runOnUiThread(()->{if(!isDestroyed()){updateControls();updateThumbnail(result);}});
+        runOnUiThread(()->{if(!isDestroyed()){updateControls();updateThumbnail(result,reviewFilter);}});
     }
-    private void updateThumbnail(Uri uri){
+    private void hideFilteredReview(){
+        reviewGeneration++;
+        if(filteredReview!=null){filteredReview.setVisibility(View.GONE);filteredReview.setImageDrawable(null);}
+    }
+    private void updateThumbnail(Uri uri){updateThumbnail(uri,false);}
+    private void updateThumbnail(Uri uri,boolean reviewFilter){
+        hideFilteredReview();
+        final int request=reviewGeneration;
         try{thumbnails.execute(()->{
-            Bitmap bit=null;try{bit=ImageDecoder.decodeBitmap(ImageDecoder.createSource(getContentResolver(),uri),(decoder,info,source)->decoder.setTargetSampleSize(Math.max(1,Math.max(info.getSize().getWidth(),info.getSize().getHeight())/160)));}catch(Exception|OutOfMemoryError ignored){}
+            if(!uri.equals(lastPhoto))return;
+            Bitmap bit=null;try{bit=ImageDecoder.decodeBitmap(ImageDecoder.createSource(getContentResolver(),uri),(decoder,info,source)->decoder.setTargetSampleSize(Math.max(1,Math.max(info.getSize().getWidth(),info.getSize().getHeight())/(reviewFilter?480:160))));}catch(Exception|OutOfMemoryError ignored){}
             Bitmap loaded=bit;
-            runOnUiThread(()->{if(!isDestroyed()&&uri.equals(lastPhoto)&&loaded!=null){thumbnail.setImageBitmap(loaded);library.setVisibility(View.GONE);}else if(loaded!=null)loaded.recycle();});
+            runOnUiThread(()->{
+                if(!isDestroyed()&&uri.equals(lastPhoto)&&loaded!=null){
+                    thumbnail.setImageBitmap(loaded);library.setVisibility(View.GONE);
+                    // Show exactly the saved, already LUT-processed JPEG; never apply the look twice.
+                    if(reviewFilter&&request==reviewGeneration&&active&&stage.getHeight()>=dp(300)&&!busy.get()&&!timerPending&&!rawMode&&!videoMode){
+                        filteredReview.setImageBitmap(loaded);filteredReview.setVisibility(View.VISIBLE);
+                        filteredReview.postDelayed(()->{if(request==reviewGeneration)hideFilteredReview();},4000);
+                    }
+                }else if(loaded!=null)loaded.recycle();
+            });
         });}catch(RejectedExecutionException ignored){}
     }
     private int jpegOrientation(int degrees){
@@ -1156,7 +1191,7 @@ public final class MainActivity extends Activity {
     }
     private void updateModes(){
         if(normalMode==null)return;
-        proButton.setTextColor(manual?GOLD:FG);applyFilterPreview();
+        proButton.setTextColor(manual?GOLD:FG);if(rawMode||videoMode)hideFilteredReview();applyFilterPreview();
         normalMode.setSelected(!hdrMode&&!videoMode&&!rawMode&&!enhance);smart.setSelected(!hdrMode&&!videoMode&&!rawMode&&enhance&&!nightEnabled);night.setSelected(nightEnabled);rawButton.setSelected(rawMode);hdrButton.setSelected(hdrMode);videoButton.setSelected(videoMode);
         for(TextView mode:new TextView[]{normalMode,smart,night,hdrButton,rawButton,videoButton}){
             String name=mode==normalMode?"جودة":mode==smart?"واضح":mode==night?"ليل":mode==hdrButton?"حماية إضاءة":mode==rawButton?"RAW":"فيديو";
@@ -1203,8 +1238,9 @@ public final class MainActivity extends Activity {
         LutPreview.clear(previewLayer);preview.setLayerPaint(null);accurateLutPreview=false;
         int check=++filterPreviewGeneration, strength=filterStrength;
         if(filterPreviewNotice!=null)filterPreviewNotice.setVisibility(effective==ImageProfile.NONE?View.GONE:View.VISIBLE);
-        if(effective==ImageProfile.NONE||Build.VERSION.SDK_INT<33)return;
-        try{thumbnails.execute(()->{
+        if(effective==ImageProfile.NONE||!previewLutEnabled||Build.VERSION.SDK_INT<33)return;
+        try{filterPreviewWorker.execute(()->{
+            if(check!=filterPreviewGeneration)return;
             boolean verified=LutPreview.verify(effective,strength);
             runOnUiThread(()->{
                 if(isDestroyed()||check!=filterPreviewGeneration)return;
@@ -1465,7 +1501,8 @@ public final class MainActivity extends Activity {
         showEditor(u,original);
     }
     private void showEditor(Uri source,Uri original){
-        if(busy.get())return;
+        if(busy.get()||recording||videoStarting)return;
+        hideFilteredReview();
         Dialog dialog=new Dialog(this,android.R.style.Theme_Material_NoActionBar);
         LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setBackgroundColor(BG);panel.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);panel.setPadding(dp(12),dp(8),dp(12),dp(8));
         LinearLayout header=row();TextView title=label("تحرير الصورة",18,FG);header.addView(title,new LinearLayout.LayoutParams(0,dp(48),1));
@@ -1473,25 +1510,27 @@ public final class MainActivity extends Activity {
         TextView close=button("إغلاق",dialog::dismiss);header.addView(close,new LinearLayout.LayoutParams(dp(64),dp(48)));panel.addView(header);
         ImageView image=new ImageView(this);image.setScaleType(ImageView.ScaleType.FIT_CENTER);panel.addView(image,new LinearLayout.LayoutParams(-1,0,1));
         TextView hint=label("الأصل محفوظ • جميع التعديلات محلية",12,FG);hint.setGravity(Gravity.CENTER);panel.addView(hint);
-        final boolean[] auto={false},comparing={false},editing={false};final int[] values={0,0,0,70,-1},selected={0},latest={0};
+        final boolean[] auto={false},comparing={false},editing={false};final int[] values={0,0,0,ColorLut.DEFAULT_STRENGTH,-1},selected={0};
+        final AtomicInteger latest=new AtomicInteger();
         final ImageProfile[] look={ImageProfile.NONE};
         String[] names={"إضاءة","تباين","ألوان","شدة الفلتر"};
         SeekBar slider=new SeekBar(this);slider.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);slider.setMax(200);slider.setProgress(100);
         TextView value=label("إضاءة  0",14,GOLD);value.setGravity(Gravity.CENTER);
         Runnable refresh=()->{
             comparing[0]=false;
-            int request=++latest[0];boolean improve=auto[0];int[] v=values.clone();ImageProfile chosen=look[0];
+            int request=latest.incrementAndGet();boolean improve=auto[0];int[] v=values.clone();ImageProfile chosen=look[0];
             hint.setText("جارٍ عرض التعديل…");
             try{thumbnails.execute(()->{
+                if(request!=latest.get())return;
                 Bitmap bitmap=null;
                 try{bitmap=PhotoEditor.decode(getApplicationContext(),source,true);bitmap=PhotoEditor.render(bitmap,improve,chosen,v[3],v[0],v[1],v[2],v[4]);Bitmap result=bitmap;
-                    runOnUiThread(()->{if(dialog.isShowing()&&!comparing[0]&&request==latest[0]){image.setImageBitmap(result);hint.setText("معاينة • الأصل محفوظ");}else result.recycle();});
-                }catch(Exception|OutOfMemoryError ex){if(bitmap!=null&&!bitmap.isRecycled())bitmap.recycle();runOnUiThread(()->{if(dialog.isShowing()&&request==latest[0])hint.setText("تعذر عرض التعديل");});}
+                    runOnUiThread(()->{if(dialog.isShowing()&&!comparing[0]&&request==latest.get()){image.setImageBitmap(result);hint.setText(ColorLut.active(chosen,v[3])?"معاينة LUT • اللون فقط • الأصل محفوظ":"معاينة • الأصل محفوظ");}else result.recycle();});
+                }catch(Exception|OutOfMemoryError ex){if(bitmap!=null&&!bitmap.isRecycled())bitmap.recycle();runOnUiThread(()->{if(dialog.isShowing()&&request==latest.get())hint.setText("تعذر عرض التعديل");});}
             });}catch(RejectedExecutionException ignored){}
         };
         LinearLayout actions=row();
         TextView automatic=button("واضح · مقفل",this::showEnhancement);automatic.setTextColor(0xffb5ada4);
-        TextView compare=button("قبل / بعد",()->{comparing[0]=!comparing[0];latest[0]++;if(comparing[0]){hint.setText("قبل التعديل");int request=latest[0];Uri before=original==null?source:original;try{thumbnails.execute(()->{try{Bitmap result=PhotoEditor.decode(getApplicationContext(),before,true);runOnUiThread(()->{if(dialog.isShowing()&&comparing[0]&&request==latest[0])image.setImageBitmap(result);else result.recycle();});}catch(Exception|OutOfMemoryError ex){runOnUiThread(()->{if(dialog.isShowing()&&request==latest[0])hint.setText("تعذر فتح الأصل");});}});}catch(RejectedExecutionException ignored){}}else refresh.run();});
+        TextView compare=button("قبل / بعد",()->{comparing[0]=!comparing[0];latest.incrementAndGet();if(comparing[0]){hint.setText("قبل التعديل");int request=latest.get();Uri before=original==null?source:original;try{thumbnails.execute(()->{if(request!=latest.get())return;try{Bitmap result=PhotoEditor.decode(getApplicationContext(),before,true);runOnUiThread(()->{if(dialog.isShowing()&&comparing[0]&&request==latest.get())image.setImageBitmap(result);else result.recycle();});}catch(Exception|OutOfMemoryError ex){runOnUiThread(()->{if(dialog.isShowing()&&request==latest.get())hint.setText("تعذر فتح الأصل");});}});}catch(RejectedExecutionException ignored){}}else refresh.run();});
         TextView choose=button("اختيار صورة",()->{dialog.dismiss();pickPhoto();});
         for(TextView t:new TextView[]{automatic,compare,choose})actions.addView(t,new LinearLayout.LayoutParams(0,dp(44),1));
         panel.addView(actions);
@@ -1506,18 +1545,19 @@ public final class MainActivity extends Activity {
         slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
             public void onStartTrackingTouch(SeekBar b){}
             public void onStopTrackingTouch(SeekBar b){slider.removeCallbacks(refresh);refresh.run();}
-            public void onProgressChanged(SeekBar b,int v,boolean user){if(user){int i=selected[0];values[i]=i==3?v:v-100;value.setText(names[i]+"  "+values[i]);slider.removeCallbacks(refresh);slider.postDelayed(refresh,150);}}
+            public void onProgressChanged(SeekBar b,int v,boolean user){if(user){latest.incrementAndGet();int i=selected[0];values[i]=i==3?v:v-100;value.setText(names[i]+"  "+values[i]);slider.removeCallbacks(refresh);slider.postDelayed(refresh,150);}}
         });
         done.setOnClickListener(v->{
-            if(editing[0]||pendingSaves.get()>=QUEUE_LIMIT)return;editing[0]=true;done.setEnabled(false);hint.setText("جارٍ حفظ نسخة جديدة…");
+            if(editing[0]||!reserveSaveSlot())return;editing[0]=true;updateControls();done.setEnabled(false);hint.setText("جارٍ حفظ نسخة جديدة…");
             boolean improve=auto[0];int[] edits=values.clone();ImageProfile chosen=look[0];
             try{processor.execute(()->{
                 try{Uri result=PhotoEditor.export(getApplicationContext(),source,improve,chosen,edits[3],edits[0],edits[1],edits[2],edits[4]);remember(original==null?source:original,result);
                     runOnUiThread(()->{if(dialog.isShowing())dialog.dismiss();message("تم حفظ النسخة المعدلة");});
                 }catch(Exception|OutOfMemoryError ex){runOnUiThread(()->{if(dialog.isShowing()){editing[0]=false;done.setEnabled(true);hint.setText("تعذر الحفظ • تحقق من الدقة والمساحة");}});}
-            });}catch(RejectedExecutionException ex){editing[0]=false;done.setEnabled(true);hint.setText("المعالجة غير متاحة");}
+                finally{pendingSaves.decrementAndGet();runOnUiThread(()->{if(!isDestroyed())updateControls();});}
+            });}catch(RejectedExecutionException ex){pendingSaves.decrementAndGet();updateControls();editing[0]=false;done.setEnabled(true);hint.setText("المعالجة غير متاحة");}
         });
-        dialog.setOnDismissListener(d->{slider.removeCallbacks(refresh);latest[0]++;});dialog.setContentView(panel);dialog.show();if(dialog.getWindow()!=null)dialog.getWindow().setLayout(-1,-1);refresh.run();
+        dialog.setOnDismissListener(d->{slider.removeCallbacks(refresh);latest.incrementAndGet();});dialog.setContentView(panel);dialog.show();if(dialog.getWindow()!=null)dialog.getWindow().setLayout(-1,-1);refresh.run();
     }
     private void pickPhoto(){
         if(busy.get())return;

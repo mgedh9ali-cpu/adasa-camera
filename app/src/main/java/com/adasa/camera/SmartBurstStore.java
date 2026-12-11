@@ -75,8 +75,10 @@ final class SmartBurstStore {
                     aligned.add(new Aligned(other,dx,dy,mask));retained=true;
                 }finally{if(!retained)other.recycle();}
             }
-            int[] hist=new int[256];for(int p:a)hist[FastTone.luma(p)]++;
-            FastTone tone=new FastTone(hist);ColorLut lut=ColorLut.forProfile(profile);
+            boolean filter=ColorLut.active(profile,strength);
+            FastTone tone=null;
+            if(!filter){int[] hist=new int[256];for(int p:a)hist[FastTone.luma(p)]++;tone=new FastTone(hist);}
+            ColorLut lut=ColorLut.forProfile(profile);
             int strip=24;int[] pixels=new int[w*strip],values=new int[3];int[][] others=new int[aligned.size()][w*strip];
             int[] start=new int[aligned.size()],end=new int[aligned.size()],accepted=new int[3];long[] contributions=new long[aligned.size()];
             long motionPixels=0;
@@ -104,17 +106,17 @@ final class SmartBurstStore {
                         int gradient=Math.abs(FastTone.luma(p)-FastTone.luma(pixels[i+1]));
                         if(gradient>24)merged=PhotoPipeline.mix(p,merged,40);
                     }
-                    pixels[i]=lut.apply(tone.active()?tone.apply(merged):merged,strength);
+                    pixels[i]=lut.apply(tone!=null&&tone.active()?tone.apply(merged):merged,strength);
                 }
                 ref.setPixels(pixels,0,w,0,y,w,rows);
             }
             int merged=1;for(long n:contributions)if(n>0)merged++;
             boolean motion=motionPixels>0;
             boolean risky=motion||merged<frames.size()||frames.stream().anyMatch(f->CaptureMetadata.sharpeningRisk(f.jpeg(),f.metadata(),zoom));
-            int applied=PhotoPipeline.sharpeningStrength(sharp,false,strength,risky,true,profile==ImageProfile.DOCUMENT);
+            int applied=filter?0:PhotoPipeline.sharpeningStrength(sharp,false,strength,risky,true,profile==ImageProfile.DOCUMENT);
             PhotoStore.sharpenRows(ref,applied);
             Uri edited=PhotoStore.writeEnhanced(c,name+(ColorLut.active(profile,strength)?"_filtered.jpg":"_enhanced.jpg"),ref,jpeg);
-            return new PhotoStore.Result(original,edited,(merged==1?"حُفظ إطار واحد من "+frames.size()+"؛ ":"")+frames.size()+" إطارات، دُمج "+merged+"، رُفض "+(frames.size()-merged)+" (محاذاة/حركة)، "+(strength==0||profile==ImageProfile.NONE?"بدون مظهر":profile.label+" "+strength+"%")+(motion?"؛ استُبقي المرجع في مناطق الحركة":""));
+            return new PhotoStore.Result(original,edited,(merged==1?"حُفظ إطار واحد من "+frames.size()+"؛ ":"")+frames.size()+" إطارات، دُمج "+merged+"، رُفض "+(frames.size()-merged)+" (محاذاة/حركة)، "+(!filter?"بدون مظهر":profile.label+" "+strength+"%")+(motion?"؛ استُبقي المرجع في مناطق الحركة":""));
         }catch(Exception|OutOfMemoryError e){return new PhotoStore.Result(original,null,"حُفظ إطار واحد من "+frames.size()+"؛ تعذر الدمج أو تجاوزت المعالجة الميزانية");}
         finally{for(Aligned a:aligned)a.bitmap().recycle();if(ref!=null)ref.recycle();}
     }

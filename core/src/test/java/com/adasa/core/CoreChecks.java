@@ -201,7 +201,7 @@ public final class CoreChecks {
         check(java.util.Arrays.equals(AspectFrame.crop(3000,4000,2),new int[]{375,0,2250,4000}),"portrait 9:16");
         check(java.util.Arrays.equals(AspectFrame.crop(4000,3000,3),new int[]{0,115,4000,2769}),"landscape 13:9 crop");
         check(java.util.Arrays.equals(AspectFrame.crop(4000,3000,0),new int[]{0,0,4000,3000}),"native 4:3 preserved");
-        check(ColorLut.selectionStrength(ImageProfile.CINEMATIC,0)==85,"new filter recovers zero intensity");
+        check(ColorLut.selectionStrength(ImageProfile.CINEMATIC,0)==80,"new filter recovers zero intensity");
         check(ColorLut.selectionStrength(ImageProfile.NONE,0)==0,"original stays off");
         check(ColorLut.selectionStrength(ImageProfile.WARM,34)==34,"nonzero intensity preserved");
         int[] lookChart={0xff606060,0xff808080,0xff476dab,0xffba956f,0xff315b3c,0xffb44538};
@@ -239,8 +239,26 @@ public final class CoreChecks {
                 }
             }
         }
-        check(ColorLut.forProfile(ImageProfile.SOFT).apply(0xff000000,100)==0xff000000,"soft black endpoint");
+        check(ColorLut.forProfile(ImageProfile.SOFT).apply(0xff000000,100)==0xff0e0a06,"soft lifted black endpoint");
         check(ColorLut.forProfile(ImageProfile.SOFT).apply(0xffffffff,100)==0xffffffff,"soft white endpoint");
+        check(ColorLut.DEFAULT_STRENGTH==80,"default look strength");
+        check(java.util.Arrays.stream(ImageProfile.selectableLooks()).allMatch(p->p.selectable()),"only true color looks in picker");
+        for(ImageProfile mode:new ImageProfile[]{ImageProfile.ULTRA_HD,ImageProfile.SMART_HDR,ImageProfile.NIGHT_AI}){
+            check(!ColorLut.active(mode,80),"capture mode is not a color filter "+mode);
+            check(ColorLut.forProfile(mode).apply(0xff536c85,80)==0xff536c85,"capture preset leaves color unchanged "+mode);
+        }
+        for(ImageProfile look:ImageProfile.selectableLooks()){
+            if(look==ImageProfile.NONE||!look.selectable())continue;
+            int maximum=0;
+            for(int pixel:chart){
+                int mapped=ColorLut.forProfile(look).apply(pixel,80);
+                for(int colorShift=0;colorShift<=16;colorShift+=8)maximum=Math.max(maximum,Math.abs((pixel>>>colorShift&255)-(mapped>>>colorShift&255)));
+                check((mapped>>>24)==(pixel>>>24),"alpha preserved "+look);
+            }
+            check(maximum>=4,"visible look at 80 percent "+look);
+        }
+        check(ColorLut.forProfile(ImageProfile.WARM).apply(0xff253049,70)!=0xff253049,"warm shadows visibly colored");
+        check(ColorLut.forProfile(ImageProfile.COOL).apply(0xffdbe5e8,70)!=0xffdbe5e8,"cool highlights visibly colored");
         check(ColorLut.forProfile(ImageProfile.FILM).apply(0xff000000,100)==0xff0c0c0c,"film lifted black");
         check(ColorLut.forProfile(ImageProfile.FILM).apply(0xffffffff,100)==0xfff2f2f2,"film highlight rolloff");
         int warm=ColorLut.forProfile(ImageProfile.WARM).apply(0xff808080,100);

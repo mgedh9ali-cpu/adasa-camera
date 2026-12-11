@@ -7,6 +7,8 @@ import android.graphics.Color;
 import android.media.ExifInterface;
 import android.net.Uri;
 import android.os.Bundle;
+import com.adasa.core.ColorLut;
+import com.adasa.core.ImageProfile;
 import java.io.*;
 public final class DeviceChecks extends Instrumentation {
     @Override public void onCreate(Bundle args){super.onCreate(args);start();}
@@ -15,7 +17,7 @@ public final class DeviceChecks extends Instrumentation {
         test.putString("id","AdasaDeviceChecks");test.putString("class",getClass().getName());test.putString("test","verifyPhotoStore");test.putInt("numtests",1);test.putInt("current",1);
         sendStatus(1,test);
         try{
-            verifyPhotoStore();report.putString("stream","\nPASS MediaStore publication, preserved original, JPEG orientation and GPS removal\n");
+            verifyPhotoStore();verifyEditorFilter();report.putString("stream","\nPASS MediaStore publication, preserved original, JPEG orientation and GPS removal; filter pixels and isolated editor LUT\n");
             sendStatus(0,test);finish(Activity.RESULT_OK,report);
         }catch(Throwable failure){
             String stack=android.util.Log.getStackTraceString(failure);report.putString("stream","\nFAIL "+stack);
@@ -55,13 +57,22 @@ public final class DeviceChecks extends Instrumentation {
                 if(row==null||!row.moveToFirst()||row.getInt(0)!=0)throw new AssertionError("photo not published");
             }
             // Even the legacy keepOriginal=false argument must not remove the camera original.
-            PhotoStore.Result filtered=PhotoStore.saveOriginal(c,jpeg,com.adasa.core.ImageProfile.WARM,70,uri->{});
+            PhotoStore.Result filtered=PhotoStore.saveOriginal(c,jpeg,ImageProfile.WARM,80,uri->{});
             filteredOriginal=filtered.original();filteredImproved=filtered.improved();
             if(filteredOriginal==null||filteredImproved==null||filteredOriginal.equals(filteredImproved))throw new AssertionError("separate filter original missing");
             try(InputStream input=c.getContentResolver().openInputStream(filteredOriginal)){
                 if(input==null||input.read()<0)throw new AssertionError("original deleted");
                 try(InputStream edited=c.getContentResolver().openInputStream(filteredImproved)){if(edited==null)throw new AssertionError("filtered image missing");ExifInterface filteredExif=new ExifInterface(edited);if(filteredExif.getLatLong(new float[2]))throw new AssertionError("filtered GPS remains");}
             }
+            Bitmap originalPixels=PhotoEditor.decode(c,filteredOriginal,true);
+            Bitmap filteredPixels=PhotoEditor.decode(c,filteredImproved,true);
+            try{
+                int pixel=originalPixels.getPixel(originalPixels.getWidth()/2,originalPixels.getHeight()/2);
+                int expected=ColorLut.forProfile(ImageProfile.WARM).apply(pixel,80);
+                int actual=filteredPixels.getPixel(filteredPixels.getWidth()/2,filteredPixels.getHeight()/2);
+                if(Math.abs(Color.red(actual)-Color.red(expected))>6||Math.abs(Color.green(actual)-Color.green(expected))>6||Math.abs(Color.blue(actual)-Color.blue(expected))>6)
+                    throw new AssertionError("JPEG pixel does not match isolated warm LUT");
+            }finally{originalPixels.recycle();filteredPixels.recycle();}
             PhotoStore.Result fallback=PhotoStore.ensureFilter(c,new PhotoStore.Result(filteredOriginal,null,"test skipped processing"),com.adasa.core.ImageProfile.MONO,100);
             fallbackEdited=fallback.improved();
             if(fallbackEdited==null||fallbackEdited.equals(filteredOriginal))throw new AssertionError("independent filter fallback missing");
@@ -71,4 +82,17 @@ public final class DeviceChecks extends Instrumentation {
             try{int pixel=actual.getPixel(actual.getWidth()/2,actual.getHeight()/2);if(Math.abs(Color.red(pixel)-Color.blue(pixel))>4)throw new AssertionError("fallback LUT not applied");}finally{actual.recycle();}
         }finally{if(saved!=null)c.getContentResolver().delete(saved,null,null);if(filteredOriginal!=null)c.getContentResolver().delete(filteredOriginal,null,null);if(filteredImproved!=null)c.getContentResolver().delete(filteredImproved,null,null);if(fallbackEdited!=null)c.getContentResolver().delete(fallbackEdited,null,null);sample.delete();}
     }
+    private void verifyEditorFilter(){
+        Bitmap a=Bitmap.createBitmap(8,8,Bitmap.Config.ARGB_8888),b=Bitmap.createBitmap(8,8,Bitmap.Config.ARGB_8888);
+        try{
+            int pixel=Color.rgb(38,42,46);a.eraseColor(pixel);b.eraseColor(pixel);
+            PhotoEditor.render(a,true,ImageProfile.WARM,80,0,0,0,-1);
+            PhotoEditor.render(b,false,ImageProfile.WARM,80,0,0,0,-1);
+            int expected=ColorLut.forProfile(ImageProfile.WARM).apply(pixel,80);
+            if(a.getPixel(4,4)!=expected||b.getPixel(4,4)!=expected)throw new AssertionError("editor stacked auto tone/sharpening");
+            a.eraseColor(pixel);PhotoEditor.render(a,false,ImageProfile.WARM,0,0,0,0,-1);
+            if(a.getPixel(4,4)!=pixel)throw new AssertionError("zero strength changed editor pixels");
+        }finally{a.recycle();b.recycle();}
+    }
+
 }
