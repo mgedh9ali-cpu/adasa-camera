@@ -1,10 +1,19 @@
 <resources>
     <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#A4EFCF</item>
-        <item name="android:windowBackground">#111719</item>
-        <item name="android:statusBarColor">#111719</item>
-        <item name="android:navigationBarColor">#111719</item>
+        <item name="android:colorAccent">#EFC79B</item>
+        <item name="android:windowBackground">#191513</item>
+        <item name="android:statusBarColor">#191513</item>
+        <item name="android:navigationBarColor">#191513</item>
         <item name="android:windowLightStatusBar">false</item>
+    </style>
+    <style name="CameraDialog" parent="android:style/Theme.Material.Dialog.Alert">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#EFC79B</item>
+        <item name="android:windowBackground">@drawable/camera_panel</item>
+        <item name="android:textColorPrimary">#FAF5EF</item>
+        <item name="android:textColorSecondary">#EAD8C8</item>
+        <item name="android:windowMinWidthMajor">85%</item>
+        <item name="android:windowMinWidthMinor">90%</item>
     </style>
 </resources>
