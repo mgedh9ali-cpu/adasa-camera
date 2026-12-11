@@ -20,6 +20,7 @@ final class PhotoEditor {
         });
     }
     static Bitmap render(Bitmap image,boolean auto,ImageProfile look,int strength,int exposure,int contrast,int saturation,int aspect){
+        auto=QualityPolicy.enhance(auto);
         int w=image.getWidth(),h=image.getHeight();int[] row=new int[w];
         FastTone tone=null;
         if(auto){int[] hist=new int[256];for(int y=0;y<h;y+=Math.max(1,h/128)){image.getPixels(row,0,w,0,y,w,1);for(int x=0;x<w;x+=Math.max(1,w/128))hist[FastTone.luma(row[x])]++;}tone=new FastTone(hist);}
