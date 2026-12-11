@@ -39,7 +39,7 @@ final class PhotoStore {
         int orientation=new ExifInterface(new ByteArrayInputStream(jpeg)).getAttributeInt(ExifInterface.TAG_ORIENTATION,ExifInterface.ORIENTATION_NORMAL);
         Uri original=write(c,name+"_original.jpg",out->JpegPrivacy.write(jpeg,out,orientation));
         originalReady.accept(original);
-        if(strength<=0&&!profile.primary())profile=ImageProfile.NONE;
+        if(strength<=0)profile=ImageProfile.NONE;
         if(!enhance&&profile==ImageProfile.NONE&&second==null&&third==null&&sharpening<2)return new Result(original,null,"تم حفظ إطار واحد، بدون معالجة");
         Bitmap bitmap=null,extra=null;
         try{
@@ -156,16 +156,20 @@ final class PhotoStore {
         finally{if(bitmap!=null)bitmap.recycle();if(extra!=null)extra.recycle();}
     }
     /** Retry only the requested color look, independently of burst/analysis/sharpening. Never overwrite the original. */
+    static Result saveOriginal(Context c,byte[] jpeg,ImageProfile profile,int intensity,Consumer<Uri> originalReady)throws IOException{
+        int orientation=new ExifInterface(new ByteArrayInputStream(jpeg)).getAttributeInt(ExifInterface.TAG_ORIENTATION,ExifInterface.ORIENTATION_NORMAL);
+        String name="ADASA_"+System.currentTimeMillis()+"_"+UUID.randomUUID().toString().substring(0,6);
+        Uri original=write(c,name+"_original.jpg",out->JpegPrivacy.write(jpeg,out,orientation));
+        originalReady.accept(original);
+        return ensureFilter(c,new Result(original,null,"حُفظ JPEG الأصلي دون إعادة ضغط"),profile,intensity);
+    }
     static Result ensureFilter(Context c,Result saved,ImageProfile profile,int strength){
         if(!ColorLut.active(profile,strength)||saved.improved()!=null)return saved;
         Bitmap image=null;
         try{
-            int[] size={0,0};
             image=ImageDecoder.decodeBitmap(ImageDecoder.createSource(c.getContentResolver(),saved.original()),(decoder,info,source)->{
-                int w=info.getSize().getWidth(),h=info.getSize().getHeight();size[0]=w;size[1]=h;
-                // Full resolution first; explicitly report a reduced copy if the available heap requires it.
-                while(!hasBudget(c,(long)w*h,1)&&(w>640||h>640)){w=Math.max(1,w/2);h=Math.max(1,h/2);}
-                if(!hasBudget(c,(long)w*h,1))throw new IllegalArgumentException("filter budget");
+                int w=info.getSize().getWidth(),h=info.getSize().getHeight();
+                if(!hasBudget(c,(long)w*h,1))throw new IllegalArgumentException("full-resolution filter budget");
                 decoder.setTargetSize(w,h);decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);decoder.setMutableRequired(true);
                 decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB));
             });
@@ -173,9 +177,8 @@ final class PhotoStore {
             for(int y=0;y<h;y++){image.getPixels(row,0,w,0,y,w,1);for(int x=0;x<w;x++)row[x]=lut.apply(row[x],strength);image.setPixels(row,0,w,0,y,w,1);}
             Bitmap output=image;
             Uri edited=write(c,"ADASA_"+UUID.randomUUID()+"_filtered.jpg",stream->{if(!output.compress(Bitmap.CompressFormat.JPEG,96,stream))throw new IOException("encode");});
-            boolean reduced=(long)w*h<(long)size[0]*size[1];
-            return new Result(saved.original(),edited,saved.status()+"؛ تم تطبيق الفلتر مستقلاً"+(reduced?" بدقة أقل ("+w+"×"+h+")":""));
-        }catch(Exception|OutOfMemoryError error){return new Result(saved.original(),null,saved.status()+"؛ تعذر تطبيق الفلتر — الأصل محفوظ");}
+            return new Result(saved.original(),edited,saved.status()+"؛ تم تطبيق الفلتر بالدقة الأصلية");
+        }catch(Exception|OutOfMemoryError error){return new Result(saved.original(),null,saved.status()+"؛ تعذر تطبيق الفلتر بالدقة الأصلية — الأصل محفوظ");}
         finally{if(image!=null)image.recycle();}
     }
     static long sharpenRows(Bitmap image,int strength){
