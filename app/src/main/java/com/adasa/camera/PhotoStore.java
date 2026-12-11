@@ -39,7 +39,7 @@ final class PhotoStore {
         int orientation=new ExifInterface(new ByteArrayInputStream(jpeg)).getAttributeInt(ExifInterface.TAG_ORIENTATION,ExifInterface.ORIENTATION_NORMAL);
         Uri original=write(c,name+"_original.jpg",out->JpegPrivacy.write(jpeg,out,orientation));
         originalReady.accept(original);
-        if(strength<=0)profile=ImageProfile.NONE;
+        if(strength<=0&&!profile.primary())profile=ImageProfile.NONE;
         if(!enhance&&profile==ImageProfile.NONE&&second==null&&third==null&&sharpening<2)return new Result(original,null,"تم حفظ إطار واحد، بدون معالجة");
         Bitmap bitmap=null,extra=null;
         try{
@@ -69,7 +69,7 @@ final class PhotoStore {
             }
             boolean wantsFusion=second!=null;
             boolean canFuse=wantsFusion&&hasBudget(c,pixelCount,2)&&thermalAllows(c);
-            if((!enhance||!tone.active())&&!canFuse&&profile==ImageProfile.NONE&&sharpening<2)return new Result(original,null,wantsFusion?"حُفظ الأصل؛ تخطي الدمج بسبب الذاكرة أو الحرارة":"حُفظت الصورة؛ الإضاءة متوازنة");
+            if((!enhance||!tone.active())&&!canFuse&&profile==ImageProfile.NONE&&sharpening<2&&!(enhance&&sharpening==1&&!risky))return new Result(original,null,wantsFusion?"حُفظ الأصل؛ تخطي الدمج بسبب الذاكرة أو الحرارة":"حُفظت الصورة؛ الإضاءة متوازنة");
             if(!hasBudget(c,pixelCount,1))return new Result(original,null,"حُفظ الأصل؛ ذاكرة المعالجة محدودة");
             BitmapFactory.Options opts=new BitmapFactory.Options();opts.inMutable=true;opts.inPreferredConfig=Bitmap.Config.ARGB_8888;opts.inPreferredColorSpace=ColorSpace.get(ColorSpace.Named.SRGB);
             bitmap=BitmapFactory.decodeByteArray(jpeg,0,jpeg.length,opts);
@@ -114,7 +114,7 @@ final class PhotoStore {
                 }catch(Exception|OutOfMemoryError ignored){fused=false;}
                 if(!fused&&extra!=null){extra.recycle();extra=null;}
             }
-            if((!enhance||!tone.active())&&!fused&&!selectedSecond&&profile==ImageProfile.NONE&&sharpening<2)return new Result(original,null,canFuse?"حُفظ الأصل؛ لم يتطابق الإطار الإضافي":"حُفظ الأصل؛ تخطي الدمج بسبب الذاكرة أو الحرارة أو اختلاف الدقة");
+            if((!enhance||!tone.active())&&!fused&&!selectedSecond&&profile==ImageProfile.NONE&&sharpening<2&&!(enhance&&sharpening==1&&!risky))return new Result(original,null,canFuse?"حُفظ الأصل؛ لم يتطابق الإطار الإضافي":"حُفظ الأصل؛ تخطي الدمج بسبب الذاكرة أو الحرارة أو اختلاف الدقة");
             // Bulk strip IO and integer LUT replace per-pixel Bitmap.getPixel/double operations.
             long changedFusion=0,changedColor=0;boolean applyTone=enhance&&tone.active(),applyProfile=profile!=ImageProfile.NONE&&profile!=ImageProfile.DETAIL;
             ColorLut lut=applyProfile?ColorLut.forProfile(profile):null;
@@ -143,7 +143,7 @@ final class PhotoStore {
             }
             if(extra!=null){extra.recycle();extra=null;}
             int effectiveSharpening=PhotoPipeline.sharpeningStrength(sharpening,profile==ImageProfile.DETAIL,strength,risky,
-                enhance&&fused&&changedFusion>0,profile==ImageProfile.DOCUMENT);
+                enhance,profile==ImageProfile.DOCUMENT);
             long sharpened=sharpenRows(bitmap,effectiveSharpening);
             if(fused&&changedFusion==0)fused=false;
             if(changedColor==0&&changedFusion==0&&sharpened==0&&!selectedSecond)
