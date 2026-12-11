@@ -113,7 +113,7 @@ final class SmartBurstStore {
             boolean risky=motion||merged<frames.size()||frames.stream().anyMatch(f->CaptureMetadata.sharpeningRisk(f.jpeg(),f.metadata(),zoom));
             int applied=PhotoPipeline.sharpeningStrength(sharp,false,strength,risky,true,profile==ImageProfile.DOCUMENT);
             PhotoStore.sharpenRows(ref,applied);
-            Uri edited=PhotoStore.writeEnhanced(c,name+".jpg",ref,jpeg);
+            Uri edited=PhotoStore.writeEnhanced(c,name+(ColorLut.active(profile,strength)?"_filtered.jpg":"_enhanced.jpg"),ref,jpeg);
             return new PhotoStore.Result(original,edited,(merged==1?"حُفظ إطار واحد من "+frames.size()+"؛ ":"")+frames.size()+" إطارات، دُمج "+merged+"، رُفض "+(frames.size()-merged)+" (محاذاة/حركة)، "+(strength==0||profile==ImageProfile.NONE?"بدون مظهر":profile.label+" "+strength+"%")+(motion?"؛ استُبقي المرجع في مناطق الحركة":""));
         }catch(Exception|OutOfMemoryError e){return new PhotoStore.Result(original,null,"حُفظ إطار واحد من "+frames.size()+"؛ تعذر الدمج أو تجاوزت المعالجة الميزانية");}
         finally{for(Aligned a:aligned)a.bitmap().recycle();if(ref!=null)ref.recycle();}
