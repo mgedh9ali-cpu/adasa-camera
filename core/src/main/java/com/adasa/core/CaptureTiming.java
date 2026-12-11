@@ -11,6 +11,13 @@ public final class CaptureTiming {
         Mode(String label,long deadline,long focusTimeout){this.label=label;this.deadline=deadline;this.focusTimeout=focusTimeout;}
     }
     private CaptureTiming(){}
+    /** Adaptive policy avoids four JPEGs in balanced mode; explicit quality remains available. */
+    public static int smartFrameCount(int policy,Mode mode,int iso,long exposureNs){
+        if(mode==Mode.FAST)return 1;
+        if(policy==1||policy==2||policy==4)return policy;
+        if(iso<=0||exposureNs<=0||exposureNs>33_333_333L||iso<400)return 1;
+        return mode==Mode.QUALITY&&iso>=800?4:2;
+    }
     public static long meterTimeout(Mode mode,boolean flashOff){return flashOff?mode.deadline:METER_TIMEOUT_MS;}
     public static boolean focusReady(Mode mode,boolean stateKnown,boolean locked,long elapsed){
         return !stateKnown||locked||elapsed>=mode.focusTimeout;
