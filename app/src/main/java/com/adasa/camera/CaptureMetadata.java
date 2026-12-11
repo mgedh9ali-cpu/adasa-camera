@@ -24,7 +24,7 @@ record CaptureMetadata(Long exposureNs,Integer iso,Integer awb,Integer awbMode,S
         ExifInterface e=exif(jpeg);return e==null?0:e.getAttributeInt(ExifInterface.TAG_ISO_SPEED_RATINGS,0);
     }
     static boolean sharpeningRisk(byte[] jpeg,CaptureMetadata m,float zoom){
-        return PhotoPipeline.sharpeningRisk(sensitivity(jpeg,m),exposure(jpeg,m),zoom);
+        return (m!=null&&m.af!=null&&(m.af==CaptureResult.CONTROL_AF_STATE_PASSIVE_UNFOCUSED||m.af==CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED))||PhotoPipeline.sharpeningRisk(sensitivity(jpeg,m),exposure(jpeg,m),zoom);
     }
     static String edgeSummary(byte[] jpeg){
         android.graphics.BitmapFactory.Options options=new android.graphics.BitmapFactory.Options();options.inSampleSize=16;
