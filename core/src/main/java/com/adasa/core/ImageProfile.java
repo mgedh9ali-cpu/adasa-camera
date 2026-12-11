@@ -4,9 +4,28 @@ package com.adasa.core;
 public enum ImageProfile {
     NONE("بدون فلتر"), NATURAL("طبيعي"), DETAIL("شحذ خفيف"), VIVID("ألوان حيوية"),
     WARM("دافئ قوي"), COOL("بارد قوي"), MONO("أبيض وأسود"), DOCUMENT("مستند"),
-    SOFT("ناعم"), FILM("فيلم");
+    SOFT("ناعم"), FILM("فيلم"),
+    ULTRA_HD("Ultra HD 4K"), SMART_HDR("Smart HDR"), NATURAL_PORTRAIT("Natural Portrait"),
+    NIGHT_AI("Night AI"), CINEMATIC("Cinematic");
     public final String label;
     ImageProfile(String label){this.label=label;}
+    public boolean primary(){return this==ULTRA_HD||this==SMART_HDR||this==NATURAL_PORTRAIT||this==NIGHT_AI||this==CINEMATIC;}
+    public boolean requestsHdr(){return this==SMART_HDR;}
+    public boolean requestsNight(){return this==NIGHT_AI;}
+    public boolean requestsDetail(){return this==ULTRA_HD;}
+    public CaptureTiming.Mode captureMode(CaptureTiming.Mode configured){
+        return requestsHdr()||requestsNight()||requestsDetail()?CaptureTiming.Mode.QUALITY:configured;
+    }
+    public String explanation(){
+        return switch(this){
+            case ULTRA_HD -> "أعلى دقة JPEG متاحة ضمن ميزانية الجهاز، خفض الضجيج وشحذ محافظ؛ دون تكبير اصطناعي.";
+            case SMART_HDR -> "تعريضان لحماية الضوء عند الدعم؛ وإلا تحسين إضاءة محافظ بإطار واحد.";
+            case NATURAL_PORTRAIT -> "درجات بشرة وإضاءة طبيعية دون تنعيم الملامح أو تغيير الوجه.";
+            case NIGHT_AI -> "دمج إطارات وتقليل الضجيج عند الدعم؛ معالجة محلية خوارزمية وليست نموذج ذكاء اصطناعي.";
+            case CINEMATIC -> "تدرج ألوان سينمائي وظلال باردة وإضاءة دافئة دون دمج إجباري.";
+            default -> "مظهر لوني مستقل؛ شدة اللون لا تغير دقة الحساس.";
+        };
+    }
     public int transform(int p){return applyMatrix(p,previewMatrix());}
     /** Same affine color transform as the preview, including strength before gamut clipping. */
     public static int applyMatrix(int p,float[] m){
