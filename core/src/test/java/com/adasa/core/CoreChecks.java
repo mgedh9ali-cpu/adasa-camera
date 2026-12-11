@@ -29,12 +29,10 @@ public final class CoreChecks {
         check(CaptureTiming.smartFrameCount(0,CaptureTiming.Mode.QUALITY,1000,10_000_000)==4,"quality can use four frames");
         check(CaptureTiming.smartFrameCount(4,CaptureTiming.Mode.FAST,1000,10_000_000)==1,"speed overrides explicit burst");
         check(CaptureTiming.smartFrameCount(4,CaptureTiming.Mode.BALANCED,586,8_000_000)==4,"explicit burst preserved");
-        check(java.util.Arrays.stream(ImageProfile.values()).filter(ImageProfile::primary).count()==5,"five primary presets");
-        check(ImageProfile.SMART_HDR.requestsHdr()&&!ImageProfile.SMART_HDR.requestsNight(),"HDR preset requests exposure bracket");
-        check(ImageProfile.NIGHT_AI.requestsNight()&&!ImageProfile.NIGHT_AI.requestsHdr(),"night preset requests night burst");
-        check(ImageProfile.ULTRA_HD.requestsDetail()&&ImageProfile.ULTRA_HD.captureMode(CaptureTiming.Mode.FAST)==CaptureTiming.Mode.QUALITY,"Ultra HD requests high quality");
-        check(ImageProfile.NATURAL_PORTRAIT.captureMode(CaptureTiming.Mode.BALANCED)==CaptureTiming.Mode.BALANCED,"portrait respects configured pace");
-        check(ImageProfile.CINEMATIC.captureMode(CaptureTiming.Mode.FAST)==CaptureTiming.Mode.FAST,"cinematic does not force burst");
+        check(QualityPolicy.frames(false)==1&&!QualityPolicy.enhance(false)&&QualityPolicy.sharpening(false)==0,"original quality is one frame without software processing");
+        check(QualityPolicy.frames(true)==1&&!QualityPolicy.enhance(true)&&QualityPolicy.sharpening(true)==0,"clarity locked until device validation");
+        check(!ImageProfile.ULTRA_HD.selectable()&&!ImageProfile.SMART_HDR.selectable()&&!ImageProfile.NIGHT_AI.selectable(),"legacy computational labels hidden");
+        check(ImageProfile.restore("NIGHT_AI")==ImageProfile.NONE&&ImageProfile.restore("CINEMATIC")==ImageProfile.CINEMATIC,"legacy profile migration");
         check(ColorLut.forProfile(ImageProfile.NATURAL_PORTRAIT).apply(0xffc28f70,100)!=0xffc28f70,"portrait tone is not identity");
         check(ColorLut.forProfile(ImageProfile.CINEMATIC).apply(0xff46576b,100)!=0xff46576b,"cinematic tone is not identity");
         check(ColorLut.forProfile(ImageProfile.NIGHT_AI).apply(0xff000000,100)==0xff000000,"night preset protects black");
@@ -206,17 +204,15 @@ public final class CoreChecks {
         check(ColorLut.selectionStrength(ImageProfile.CINEMATIC,0)==85,"new filter recovers zero intensity");
         check(ColorLut.selectionStrength(ImageProfile.NONE,0)==0,"original stays off");
         check(ColorLut.selectionStrength(ImageProfile.WARM,34)==34,"nonzero intensity preserved");
-        int[] liveChart={0xff606060,0xff808080,0xff476dab,0xffba956f,0xff315b3c,0xffb44538};
-        for(ImageProfile look:ImageProfile.values()){
-            ColorLut lut=ColorLut.forProfile(look);float[] off=lut.liveMatrix(0),on=lut.liveMatrix(100);
-            int maximum=0;
-            for(int pixel:liveChart){
-                check(ImageProfile.applyMatrix(pixel,off)==pixel,"compatibility preview off "+look);
-                int liveResult=ImageProfile.applyMatrix(pixel,on);
-                for(int liveShift=0;liveShift<=16;liveShift+=8)maximum=Math.max(maximum,Math.abs((pixel>>>liveShift&255)-(liveResult>>>liveShift&255)));
+        int[] lookChart={0xff606060,0xff808080,0xff476dab,0xffba956f,0xff315b3c,0xffb44538};
+        for(ImageProfile look:new ImageProfile[]{ImageProfile.WARM,ImageProfile.COOL,ImageProfile.VIVID,ImageProfile.FILM,ImageProfile.CINEMATIC}){
+            ColorLut lut=ColorLut.forProfile(look);int maximum=0;
+            for(int pixel:lookChart){
+                int mapped=lut.apply(pixel,70);
+                for(int channel=0;channel<=16;channel+=8)maximum=Math.max(maximum,Math.abs((pixel>>>channel&255)-(mapped>>>channel&255)));
             }
-            check(ColorLut.active(look,100)?maximum>=3:maximum==0,"compatibility preview changes active look "+look);
-            check(!ColorLut.active(look,0),"zero strength doesn't apply "+look);
+            check(maximum>=10,"visible exact look at 70 percent "+look);
+            if(look!=ImageProfile.FILM)check(lut.apply(0xffffffff,70)==0xffffffff,"white preserved "+look);
         }
         // Original 17³ table, five looks, fixed atlas orientation and interpolation parity.
         int[] chart={0xff000000,0xffffffff,0xff808080,0xff734c39,0xffc28f70,0xff627a9d,0xff576c43,0xffd7c6a9,0xff2671b2,0xffb83529};
